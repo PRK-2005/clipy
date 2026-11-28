@@ -200,7 +200,9 @@ function resolveTranscription(stored: StoredTranscription | undefined, env: Node
       ? { kind: "openai-compatible", baseUrl: envBase, apiKey: draft.apiKey, model }
       : { kind: "openai-compatible", baseUrl: envBase, model: draft.model };
   }
-  if (draft.kind === "none" || draft.kind === "local") refuseIgnoredEnv(draft.kind, envKind, stored, envKey, envModel, path);
+  if (draft.kind === "none" || draft.kind === "local") {
+    refuseIgnoredEnv({ kind: draft.kind, envKind, envKey, envModel, saved: stored !== undefined, path });
+  }
   if (envKey) draft.apiKey = envKey;
   if (envModel) draft.model = envModel;
 
@@ -255,27 +257,38 @@ function resolveTranscription(stored: StoredTranscription | undefined, env: Node
  * from it would send audio somewhere the user never named, so refuse instead
  * and say which env var picks a hosted service. Never quotes the values.
  */
-function refuseIgnoredEnv(
-  kind: "none" | "local",
-  envKind: string | undefined,
-  stored: StoredTranscription | undefined,
-  envKey: string | undefined,
-  envModel: string | undefined,
-  path: string,
-): void {
+function refuseIgnoredEnv(opts: {
+  /** What transcription resolved to. */
+  kind: "none" | "local";
+  /** The raw CLIPY_TRANSCRIBE, CLIPY_TRANSCRIBE_API_KEY and CLIPY_TRANSCRIBE_MODEL values. */
+  envKind: string | undefined;
+  envKey: string | undefined;
+  envModel: string | undefined;
+  /** Whether the kind came from the config file. */
+  saved: boolean;
+  path: string;
+}): void {
+  const { kind, envKind, envKey, envModel, saved, path } = opts;
   const state = kind === "none" ? "off" : "local";
-  const source = envKind ? `CLIPY_TRANSCRIBE=${kind}` : stored ? `saved in the config file ${path}` : "the default";
+  const source = envKind ? `CLIPY_TRANSCRIBE=${kind}` : saved ? `saved in the config file ${path}` : "the default";
   const hosted = TRANSCRIPTION_KINDS.filter((k) => k !== "none" && k !== "local").join(", ");
-  const fix = `To transcribe with a hosted service, set CLIPY_TRANSCRIBE to one of ${hosted}`;
-  const ignored = (name: string) =>
-    new ConfigError(`${name} is set, but transcription is ${state} (${source}), so it would be ignored. ${fix}; otherwise unset ${name}.`);
+  const fix = (name: string) =>
+    `To transcribe with a hosted service, set CLIPY_TRANSCRIBE to one of ${hosted}; otherwise unset ${name}.`;
 
-  if (envKey) throw ignored("CLIPY_TRANSCRIBE_API_KEY");
+  if (envKey) {
+    throw new ConfigError(
+      `CLIPY_TRANSCRIBE_API_KEY is set, but transcription is ${state} (${source}), so it would be ignored. ${fix("CLIPY_TRANSCRIBE_API_KEY")}`,
+    );
+  }
   if (!envModel) return;
-  if (kind === "none") throw ignored("CLIPY_TRANSCRIBE_MODEL");
+  if (kind === "none") {
+    throw new ConfigError(
+      `CLIPY_TRANSCRIBE_MODEL is set, but transcription is off (${source}), so it would be ignored. ${fix("CLIPY_TRANSCRIBE_MODEL")}`,
+    );
+  }
   if (!(LOCAL_TRANSCRIPTION_MODELS as readonly string[]).includes(envModel)) {
     throw new ConfigError(
-      `CLIPY_TRANSCRIBE_MODEL must be one of ${LOCAL_TRANSCRIPTION_MODELS.join(", ")} for local transcription (${source}). ${fix} as well.`,
+      `CLIPY_TRANSCRIBE_MODEL must be one of ${LOCAL_TRANSCRIPTION_MODELS.join(", ")} for local transcription (${source}). ${fix("CLIPY_TRANSCRIBE_MODEL")}`,
     );
   }
 }

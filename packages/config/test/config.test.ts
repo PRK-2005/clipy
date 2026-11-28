@@ -331,6 +331,19 @@ describe("a transcription key or model the setting would ignore", () => {
       );
     });
 
+    it("refuses a hosted model name under local", () => {
+      expect(refused({ ...absent(), CLIPY_TRANSCRIBE: "local", CLIPY_TRANSCRIBE_MODEL: "whisper-1" })).toMatch(
+        /CLIPY_TRANSCRIBE_MODEL must be one of english-fast, multilingual for local transcription \(CLIPY_TRANSCRIBE=local\)/,
+      );
+    });
+
+    it("names CLIPY_TRANSCRIBE, not the file, when it switches a saved hosted service off", () => {
+      saveConfig({ transcription: { kind: "openai", apiKey: "sk-file" } }, env);
+      const message = refused({ ...env, CLIPY_TRANSCRIBE: "none", CLIPY_TRANSCRIBE_API_KEY: KEY });
+      expect(message).toMatch(/transcription is off \(CLIPY_TRANSCRIBE=none\)/);
+      expect(message).not.toContain("sk-file");
+    });
+
     it("still turns transcription off or local when nothing else is set", () => {
       expect(loadConfig({ ...absent(), CLIPY_TRANSCRIBE: "none" }).transcription).toEqual({ kind: "none" });
       expect(loadConfig({ ...absent(), CLIPY_TRANSCRIBE: "local" }).transcription).toEqual({ kind: "local", model: "english-fast" });
