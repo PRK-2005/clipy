@@ -10,6 +10,7 @@ import {
   downloadModel,
   downloadVerified,
   DownloadTooLargeError,
+  formatBytes,
   LOCAL_MODELS,
   modelStatus,
   type LocalModel,
@@ -59,6 +60,37 @@ describe("LOCAL_MODELS", () => {
 
   it("uses a per-user cache folder", () => {
     expect(defaultModelDir()).toMatch(/clipy-local[\\/]models$/);
+  });
+});
+
+describe("formatBytes", () => {
+  it("prints KB under 1 MB", () => {
+    expect(formatBytes(0)).toBe("0 KB");
+    expect(formatBytes(400_000)).toBe("400 KB");
+    expect(formatBytes(1_499)).toBe("1 KB");
+  });
+
+  it("rounds up to the next unit rather than printing 1000 of the smaller one", () => {
+    expect(formatBytes(999_499)).toBe("999 KB");
+    expect(formatBytes(999_999)).toBe("1 MB");
+    expect(formatBytes(999_999_999)).toBe("1.0 GB");
+  });
+
+  it("prints whole MB between 1 MB and 1 GB, as before", () => {
+    expect(formatBytes(1_000_000)).toBe("1 MB");
+    expect(formatBytes(161_000_000)).toBe("161 MB");
+    expect(formatBytes(999_499_999)).toBe("999 MB");
+  });
+
+  it("prints GB with one decimal from 1 GB", () => {
+    expect(formatBytes(1_000_000_000)).toBe("1.0 GB");
+    expect(formatBytes(1_600_000_000)).toBe("1.6 GB");
+    expect(formatBytes(12_345_000_000)).toBe("12.3 GB");
+  });
+
+  it("prints the shipped model sizes exactly as before", () => {
+    expect(formatBytes(LOCAL_MODELS["english-fast"].sizeBytes)).toBe("104 MB");
+    expect(formatBytes(LOCAL_MODELS.multilingual.sizeBytes)).toBe("161 MB");
   });
 });
 

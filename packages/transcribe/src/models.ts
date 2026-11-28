@@ -154,8 +154,17 @@ export function modelStatus(model: LocalModelId, modelDir?: string): { installed
   return { installed, dir };
 }
 
+/**
+ * A download size for people: whole KB under 1 MB, whole MB under 1 GB, then
+ * GB to one decimal (decimal units, like the sizes download pages show). The
+ * unit is picked after rounding, so 999_999 bytes is "1 MB", never "1000 KB".
+ */
 export function formatBytes(n: number): string {
-  return `${Math.round(n / 1_000_000)} MB`;
+  const kb = Math.round(n / 1_000);
+  if (kb < 1_000) return `${kb} KB`;
+  const mb = Math.round(n / 1_000_000);
+  if (mb < 1_000) return `${mb} MB`;
+  return `${(n / 1_000_000_000).toFixed(1)} GB`;
 }
 
 export class ChecksumError extends Error {
