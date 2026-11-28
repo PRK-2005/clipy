@@ -232,6 +232,49 @@ describe("transcription presets", () => {
     });
   });
 
+  describe("a base URL with a provider that is not OpenAI-compatible", () => {
+    const KEY = "dg-secret-key-123";
+    const empty = () => ({ CLIPY_LOCAL_CONFIG: join(dir, "absent.json") });
+
+    it("refuses CLIPY_TRANSCRIBE=deepgram with CLIPY_TRANSCRIBE_BASE_URL, without the key", () => {
+      // With a model set too, skipping this check would hand back an
+      // OpenAI-compatible config that sends the Deepgram key to the URL.
+      const error = errorOf(() =>
+        loadConfig({
+          ...empty(),
+          CLIPY_TRANSCRIBE: "deepgram",
+          CLIPY_TRANSCRIBE_API_KEY: KEY,
+          CLIPY_TRANSCRIBE_MODEL: "nova-3",
+          CLIPY_TRANSCRIBE_BASE_URL: "https://proxy.example/v1",
+        }),
+      );
+      expect(error.message).toBe("CLIPY_TRANSCRIBE_BASE_URL only applies to OpenAI-compatible transcription, not deepgram.");
+      expect(error.message).not.toContain(KEY);
+      expect(error.stack ?? "").not.toContain(KEY);
+    });
+
+    it.each(["assemblyai", "elevenlabs", "gemini", "local", "none"])("refuses it with CLIPY_TRANSCRIBE=%s too", (kind) => {
+      const error = errorOf(() =>
+        loadConfig({ ...empty(), CLIPY_TRANSCRIBE: kind, CLIPY_TRANSCRIBE_API_KEY: KEY, CLIPY_TRANSCRIBE_BASE_URL: "https://proxy.example/v1" }),
+      );
+      expect(error.message).toContain("CLIPY_TRANSCRIBE_BASE_URL");
+      expect(error.message).toContain(`not ${kind}.`);
+      expect(error.message).not.toContain(KEY);
+    });
+
+    it.each(["openai", "groq", "openai-compatible"])("takes it with CLIPY_TRANSCRIBE=%s", (kind) => {
+      expect(
+        loadConfig({
+          ...empty(),
+          CLIPY_TRANSCRIBE: kind,
+          CLIPY_TRANSCRIBE_API_KEY: KEY,
+          CLIPY_TRANSCRIBE_MODEL: "whisper-1",
+          CLIPY_TRANSCRIBE_BASE_URL: "https://proxy.example/v1",
+        }).transcription,
+      ).toEqual({ kind: "openai-compatible", baseUrl: "https://proxy.example/v1", apiKey: KEY, model: "whisper-1" });
+    });
+  });
+
   it("picks the multilingual local model", () => {
     saveConfig({ transcription: { kind: "local", model: "multilingual" } }, env);
     expect(loadConfig(env).transcription).toEqual({ kind: "local", model: "multilingual" });
