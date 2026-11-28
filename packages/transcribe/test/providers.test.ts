@@ -7,7 +7,7 @@ import { transcribe } from "../src/index.js";
 import { transcribeAssemblyAI } from "../src/providers/assemblyai.js";
 import { transcribeDeepgram } from "../src/providers/deepgram.js";
 import { transcribeElevenLabs } from "../src/providers/elevenlabs.js";
-import { transcribeGemini } from "../src/providers/gemini.js";
+import { GeminiTranscript, transcribeGemini } from "../src/providers/gemini.js";
 import { ProviderError, requestJson } from "../src/providers/http.js";
 import { transcribeOpenAICompatible } from "../src/providers/openai.js";
 import { audioInput, fakeServer, formData, json, tempDir, wavSeconds, type FakeServer } from "./helpers.js";
@@ -341,6 +341,39 @@ describe("gemini", () => {
   it("reports HTTP errors safely", async () => {
     server = await fakeServer((_req, res) => json(res, { error: { message: SECRET_TEXT } }, 400));
     await expectSafeError(transcribeGemini(await audioInput(1), { apiKey: KEY, baseUrl: server.url }), "gemini", 400);
+  });
+});
+
+describe("gemini blank times", () => {
+  /** Whether a segment with this start time parses. */
+  const parses = (start: unknown) => GeminiTranscript.safeParse({ segments: [{ start, end: 2, text: "x" }] }).success;
+
+  it("rejects a blank time instead of reading it as 0", () => {
+    for (const start of ["", " ", "s", " s "]) expect(parses(start), JSON.stringify(start)).toBe(false);
+  });
+
+  it("rejects a time with an empty part instead of reading the part as 0", () => {
+    for (const start of ["1:", ":30", "1::5", " : ", "1:2:", "1: :5"]) expect(parses(start), JSON.stringify(start)).toBe(false);
+  });
+
+  it("still reads the valid forms", () => {
+    const start = (v: unknown) => GeminiTranscript.parse({ segments: [{ start: v, end: 2, text: "x" }] }).segments[0].start;
+    expect(start(12)).toBe(12);
+    expect(start("12.5s")).toBe(12.5);
+    expect(start("1:02.5")).toBe(62.5);
+    expect(start("01:00:00")).toBe(3600);
+    expect(start(" 3 ")).toBe(3);
+    // Spaces around a part are fine, as in the Rust port, which trims each part.
+    expect(start("1: 05")).toBe(65);
+  });
+
+  it("refuses a reply with a blank time rather than placing the segment at the start", async () => {
+    server = await fakeServer((_req, res) =>
+      json(res, { candidates: [{ content: { parts: [{ text: JSON.stringify({ segments: [{ start: "", end: "0:02", text: "hi" }] }) }] } }] }),
+    );
+    await expect(transcribeGemini(await audioInput(1), { apiKey: KEY, baseUrl: server.url })).rejects.toThrow(
+      /did not match the transcript format/,
+    );
   });
 });
 
