@@ -23,6 +23,12 @@
  * dropped; when it only moves the base URL, the saved key is dropped and the
  * model name is kept.
  *
+ * A transcription key or model that would be ignored is an error, never
+ * dropped: `CLIPY_TRANSCRIBE_API_KEY` while transcription is local or none,
+ * and `CLIPY_TRANSCRIBE_MODEL` while it is none, or local with a name that is
+ * not a local model. Unlike the model side, a key alone never picks a hosted
+ * provider, so audio only goes where `CLIPY_TRANSCRIBE` (or the file) says.
+ *
  * Nothing here prints or logs, and error messages never contain a key.
  * Telemetry is always off in this edition.
  */
@@ -194,6 +200,7 @@ function resolveTranscription(stored: StoredTranscription | undefined, env: Node
       ? { kind: "openai-compatible", baseUrl: envBase, apiKey: draft.apiKey, model }
       : { kind: "openai-compatible", baseUrl: envBase, model: draft.model };
   }
+  if (draft.kind === "none" || draft.kind === "local") refuseIgnoredEnv(draft.kind, envKind, stored, envKey, envModel, path);
   if (envKey) draft.apiKey = envKey;
   if (envModel) draft.model = envModel;
 
@@ -239,6 +246,37 @@ function resolveTranscription(stored: StoredTranscription | undefined, env: Node
         ? { kind: draft.kind, apiKey: draft.apiKey, model: draft.model }
         : { kind: draft.kind, apiKey: draft.apiKey };
     }
+  }
+}
+
+/**
+ * Local or no transcription has no use for a key, and none has no use for a
+ * model. Dropping one quietly hides a setup mistake, and guessing a provider
+ * from it would send audio somewhere the user never named, so refuse instead
+ * and say which env var picks a hosted service. Never quotes the values.
+ */
+function refuseIgnoredEnv(
+  kind: "none" | "local",
+  envKind: string | undefined,
+  stored: StoredTranscription | undefined,
+  envKey: string | undefined,
+  envModel: string | undefined,
+  path: string,
+): void {
+  const state = kind === "none" ? "off" : "local";
+  const source = envKind ? `CLIPY_TRANSCRIBE=${kind}` : stored ? `saved in the config file ${path}` : "the default";
+  const hosted = TRANSCRIPTION_KINDS.filter((k) => k !== "none" && k !== "local").join(", ");
+  const fix = `To transcribe with a hosted service, set CLIPY_TRANSCRIBE to one of ${hosted}`;
+  const ignored = (name: string) =>
+    new ConfigError(`${name} is set, but transcription is ${state} (${source}), so it would be ignored. ${fix}; otherwise unset ${name}.`);
+
+  if (envKey) throw ignored("CLIPY_TRANSCRIBE_API_KEY");
+  if (!envModel) return;
+  if (kind === "none") throw ignored("CLIPY_TRANSCRIBE_MODEL");
+  if (!(LOCAL_TRANSCRIPTION_MODELS as readonly string[]).includes(envModel)) {
+    throw new ConfigError(
+      `CLIPY_TRANSCRIBE_MODEL must be one of ${LOCAL_TRANSCRIPTION_MODELS.join(", ")} for local transcription (${source}). ${fix} as well.`,
+    );
   }
 }
 

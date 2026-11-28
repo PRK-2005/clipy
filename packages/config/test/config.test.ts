@@ -239,6 +239,105 @@ describe("transcription presets", () => {
   });
 });
 
+describe("a transcription key or model the setting would ignore", () => {
+  const KEY = "sk-secret-transcribe-123";
+  const absent = () => ({ CLIPY_LOCAL_CONFIG: join(dir, "absent.json") });
+
+  /** The ConfigError, checked to name CLIPY_TRANSCRIBE and never to quote the key. */
+  function refused(e: NodeJS.ProcessEnv): string {
+    const error = errorOf(() => loadConfig(e));
+    expect(error.message).toMatch(/set CLIPY_TRANSCRIBE to one of openai, groq, openai-compatible, deepgram/);
+    expect(error.message).not.toContain(KEY);
+    expect(error.stack ?? "").not.toContain(KEY);
+    return error.message;
+  }
+
+  describe("with no file (local by default)", () => {
+    it("refuses a key alone instead of dropping it", () => {
+      const message = refused({ ...absent(), CLIPY_TRANSCRIBE_API_KEY: KEY });
+      expect(message).toMatch(/CLIPY_TRANSCRIBE_API_KEY is set, but transcription is local \(the default\)/);
+    });
+
+    it("refuses a hosted model name alone, naming CLIPY_TRANSCRIBE", () => {
+      const message = refused({ ...absent(), CLIPY_TRANSCRIBE_MODEL: "whisper-1" });
+      expect(message).toMatch(/CLIPY_TRANSCRIBE_MODEL must be one of english-fast, multilingual for local transcription \(the default\)/);
+    });
+
+    it("still takes a local model name alone", () => {
+      expect(loadConfig({ ...absent(), CLIPY_TRANSCRIBE_MODEL: "multilingual" }).transcription).toEqual({
+        kind: "local",
+        model: "multilingual",
+      });
+    });
+
+    it("never refuses a key that goes with a hosted CLIPY_TRANSCRIBE", () => {
+      expect(loadConfig({ ...absent(), CLIPY_TRANSCRIBE: "deepgram", CLIPY_TRANSCRIBE_API_KEY: KEY }).transcription).toEqual({
+        kind: "deepgram",
+        apiKey: KEY,
+      });
+    });
+  });
+
+  describe("with a saved local setting", () => {
+    beforeEach(() => saveConfig({ transcription: { kind: "local", model: "english-fast" } }, env));
+
+    it("refuses a key, naming the file", () => {
+      const message = refused({ ...env, CLIPY_TRANSCRIBE_API_KEY: KEY });
+      expect(message).toMatch(/transcription is local \(saved in the config file/);
+      expect(message).toContain(file);
+    });
+
+    it("refuses a hosted model name", () => {
+      expect(refused({ ...env, CLIPY_TRANSCRIBE_MODEL: "whisper-1" })).toMatch(/CLIPY_TRANSCRIBE_MODEL must be one of english-fast, multilingual/);
+    });
+
+    it("still takes a local model name", () => {
+      expect(loadConfig({ ...env, CLIPY_TRANSCRIBE_MODEL: "multilingual" }).transcription).toEqual({ kind: "local", model: "multilingual" });
+    });
+  });
+
+  describe("with a saved none setting", () => {
+    beforeEach(() => saveConfig({ transcription: { kind: "none" } }, env));
+
+    it("refuses a key", () => {
+      expect(refused({ ...env, CLIPY_TRANSCRIBE_API_KEY: KEY })).toMatch(
+        /CLIPY_TRANSCRIBE_API_KEY is set, but transcription is off \(saved in the config file/,
+      );
+    });
+
+    it("refuses any model name, local ones included", () => {
+      expect(refused({ ...env, CLIPY_TRANSCRIBE_MODEL: "whisper-1" })).toMatch(/CLIPY_TRANSCRIBE_MODEL is set, but transcription is off/);
+      expect(refused({ ...env, CLIPY_TRANSCRIBE_MODEL: "english-fast" })).toMatch(/CLIPY_TRANSCRIBE_MODEL is set, but transcription is off/);
+    });
+
+    it("refuses a key and a model together", () => {
+      refused({ ...env, CLIPY_TRANSCRIBE_API_KEY: KEY, CLIPY_TRANSCRIBE_MODEL: "whisper-1" });
+    });
+  });
+
+  describe("with an explicit CLIPY_TRANSCRIBE of local or none", () => {
+    it("refuses a key, as CLIPY_TRANSCRIBE_BASE_URL does", () => {
+      expect(refused({ ...absent(), CLIPY_TRANSCRIBE: "none", CLIPY_TRANSCRIBE_API_KEY: KEY })).toMatch(
+        /transcription is off \(CLIPY_TRANSCRIBE=none\)/,
+      );
+      expect(refused({ ...absent(), CLIPY_TRANSCRIBE: "local", CLIPY_TRANSCRIBE_API_KEY: KEY })).toMatch(
+        /transcription is local \(CLIPY_TRANSCRIBE=local\)/,
+      );
+    });
+
+    it("refuses a model name under none", () => {
+      expect(refused({ ...absent(), CLIPY_TRANSCRIBE: "none", CLIPY_TRANSCRIBE_MODEL: "whisper-1" })).toMatch(
+        /CLIPY_TRANSCRIBE_MODEL is set, but transcription is off \(CLIPY_TRANSCRIBE=none\)/,
+      );
+    });
+
+    it("still turns transcription off or local when nothing else is set", () => {
+      expect(loadConfig({ ...absent(), CLIPY_TRANSCRIBE: "none" }).transcription).toEqual({ kind: "none" });
+      expect(loadConfig({ ...absent(), CLIPY_TRANSCRIBE: "local" }).transcription).toEqual({ kind: "local", model: "english-fast" });
+    });
+  });
+});
+
 describe("saveConfig", () => {
   it.skipIf(process.platform === "win32")("writes the file with mode 0600", () => {
     saveConfig({ model: { preset: "openrouter", apiKey: "sk-or" } }, env);
