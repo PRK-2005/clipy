@@ -47,6 +47,59 @@ describe("parseSilencedetectOutput", () => {
     ]);
     expect(parseSilencedetectOutput(out)).toHaveLength(2);
   });
+
+  it("reads Windows (CRLF) stderr the same as LF stderr", () => {
+    // As ffmpeg on Windows writes it: the filter's address and CRLF line ends.
+    const lines = [
+      "Input #0, wav, from 'audio.wav':",
+      "  Duration: 00:00:12.00, bitrate: 256 kb/s",
+      "[silencedetect @ 000001c2a8f0e340] silence_start: 1.5",
+      "[silencedetect @ 000001c2a8f0e340] silence_end: 2.75 | silence_duration: 1.25",
+      "[silencedetect @ 000001c2a8f0e340] silence_start: 9",
+      "size=N/A time=00:00:12.00 bitrate=N/A speed= 512x",
+    ];
+    const crlf = `${lines.join("\r\n")}\r\n`;
+    const expected = [
+      { startSec: 1.5, endSec: 2.75 },
+      { startSec: 9, endSec: 12 },
+    ];
+    expect(parseSilencedetectOutput(crlf, 12)).toEqual(expected);
+    expect(parseSilencedetectOutput(lines.join("\n"), 12)).toEqual(expected);
+  });
+
+  it("clamps a negative silence_start to 0", () => {
+    const out = "[silencedetect @ 0x1] silence_start: -0.0213333\r\n[silencedetect @ 0x1] silence_end: 0.75 | silence_duration: 0.771333\r\n";
+    expect(parseSilencedetectOutput(out)).toEqual([{ startSec: 0, endSec: 0.75 }]);
+  });
+
+  it("clamps a silence left open at a negative start to 0 at the end of the file", () => {
+    expect(parseSilencedetectOutput("[silencedetect @ 0x1] silence_start: -0.02\r\n", 3)).toEqual([{ startSec: 0, endSec: 3 }]);
+  });
+
+  it("takes the start from the duration when an end line has no start before it", () => {
+    const out = "[silencedetect @ 0x1] silence_end: 5.5 | silence_duration: 2.25\r\n";
+    expect(parseSilencedetectOutput(out)).toEqual([{ startSec: 3.25, endSec: 5.5 }]);
+  });
+
+  it("clamps a start worked out from the duration to 0", () => {
+    const out = "[silencedetect @ 0x1] silence_end: 0.4 | silence_duration: 0.5\r\n";
+    expect(parseSilencedetectOutput(out)).toEqual([{ startSec: 0, endSec: 0.4 }]);
+  });
+
+  it("drops a zero-length span", () => {
+    const out = [
+      "[silencedetect @ 0x1] silence_start: 2",
+      "[silencedetect @ 0x1] silence_end: 2 | silence_duration: 0",
+      "[silencedetect @ 0x1] silence_end: 4 | silence_duration: 0",
+      "[silencedetect @ 0x1] silence_start: 6",
+      "[silencedetect @ 0x1] silence_end: 7 | silence_duration: 1",
+    ].join("\r\n");
+    expect(parseSilencedetectOutput(out)).toEqual([{ startSec: 6, endSec: 7 }]);
+  });
+
+  it("drops a silence left open when the file ends where it starts", () => {
+    expect(parseSilencedetectOutput("[silencedetect @ 0x1] silence_start: 12\r\n", 12)).toEqual([]);
+  });
 });
 
 describe("planChunks", () => {
