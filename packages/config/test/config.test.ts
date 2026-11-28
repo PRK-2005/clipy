@@ -232,6 +232,17 @@ describe("transcription presets", () => {
     });
   });
 
+  it("takes Rev.ai with a key, from the env or the file", () => {
+    const empty = { CLIPY_LOCAL_CONFIG: join(dir, "absent.json") };
+    expect(loadConfig({ ...empty, CLIPY_TRANSCRIBE: "revai", CLIPY_TRANSCRIBE_API_KEY: "rev-key" }).transcription).toEqual({
+      kind: "revai",
+      apiKey: "rev-key",
+    });
+    expect(errorOf(() => loadConfig({ ...empty, CLIPY_TRANSCRIBE: "revai" })).message).toMatch(/revai needs an API key.*CLIPY_TRANSCRIBE_API_KEY/);
+    saveConfig({ transcription: { kind: "revai", apiKey: "rev-file", model: "machine" } }, env);
+    expect(loadConfig(env).transcription).toEqual({ kind: "revai", apiKey: "rev-file", model: "machine" });
+  });
+
   it("picks the multilingual local model", () => {
     saveConfig({ transcription: { kind: "local", model: "multilingual" } }, env);
     expect(loadConfig(env).transcription).toEqual({ kind: "local", model: "multilingual" });

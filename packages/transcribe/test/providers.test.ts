@@ -10,6 +10,7 @@ import { transcribeElevenLabs } from "../src/providers/elevenlabs.js";
 import { transcribeGemini } from "../src/providers/gemini.js";
 import { ProviderError, requestJson } from "../src/providers/http.js";
 import { transcribeOpenAICompatible } from "../src/providers/openai.js";
+import { transcribeRevAI } from "../src/providers/revai.js";
 import { audioInput, fakeServer, formData, json, tempDir, wavSeconds, type FakeServer } from "./helpers.js";
 
 const KEY = "fake-test-key-SECRETKEY-123";
@@ -247,6 +248,154 @@ describe("assemblyai", () => {
   it("reports HTTP errors safely", async () => {
     server = await fakeServer((_req, res) => json(res, { error: SECRET_TEXT }, 401));
     await expectSafeError(transcribeAssemblyAI(await audioInput(1), { apiKey: KEY, baseUrl: server.url }), "assemblyai", 401);
+  });
+});
+
+describe("revai", () => {
+  const TRANSCRIPT_ACCEPT = "application/vnd.rev.transcript.v1.0+json";
+  /** Rev.ai's JSON transcript: words with times in seconds, punctuation and spaces between them without. */
+  const transcript = {
+    monologues: [
+      {
+        speaker: 0,
+        elements: [
+          { type: "text", value: "One", ts: 0.1, end_ts: 0.4, confidence: 0.9 },
+          { type: "punct", value: " " },
+          { type: "text", value: "two", ts: 0.4, end_ts: 3.5, confidence: 0.9 },
+          { type: "punct", value: "." },
+          { type: "punct", value: " " },
+          { type: "unknown", value: "<inaudible>" },
+          { type: "punct", value: " " },
+          { type: "text", value: "Three", ts: 5, end_ts: 5.4, confidence: 0.8 },
+        ],
+      },
+    ],
+  };
+
+  /** A Rev.ai stand-in: job `j1`, transcribed after `pollsUntilDone` polls (0: already when submitted). */
+  function revServer(opts: { pollsUntilDone?: number; job?: Record<string, unknown>; deleteStatus?: number } = {}) {
+    let polls = 0;
+    return fakeServer((req, res) => {
+      if (req.method === "POST" && req.url === "/jobs") return json(res, { id: "j1", status: opts.pollsUntilDone === 0 ? "transcribed" : "in_progress" });
+      if (req.method === "GET" && req.url === "/jobs/j1") {
+        polls++;
+        if (polls < (opts.pollsUntilDone ?? 1)) return json(res, { id: "j1", status: "in_progress" });
+        return json(res, opts.job ?? { id: "j1", status: "transcribed" });
+      }
+      if (req.method === "GET" && req.url === "/jobs/j1/transcript") return json(res, transcript);
+      if (req.method === "DELETE" && req.url === "/jobs/j1") {
+        res.statusCode = opts.deleteStatus ?? 204;
+        return res.end();
+      }
+      json(res, {}, 404);
+    });
+  }
+
+  it("uploads the WAV as multipart with a Bearer key, polls, and joins punctuation onto words", async () => {
+    server = await revServer({ pollsUntilDone: 2 });
+    const input = await audioInput(6);
+    const r = await transcribeRevAI(input, { apiKey: KEY, baseUrl: server.url }, { pollIntervalMs: 5 });
+    expect(r.segments).toEqual([
+      { startMs: 100, endMs: 3500, text: "One two." },
+      { startMs: 5000, endMs: 5400, text: "Three" },
+    ]);
+    expect(r.engine).toBe("revai");
+    expect(r.language).toBeUndefined();
+    expect(r.gaps).toEqual([]);
+    expect(input.progress.at(-1)).toBe(1);
+
+    const submit = server.requests[0];
+    expect(submit.headers.authorization).toBe(`Bearer ${KEY}`);
+    const form = await formData(submit);
+    const media = form.get("media") as File;
+    expect(media.type).toBe("audio/wav");
+    expect(media.size).toBe(44 + 6 * 32000);
+    expect(JSON.parse(String(form.get("options")))).toEqual({ skip_diarization: true });
+
+    const paths = server.requests.map((q) => `${q.method} ${q.url}`);
+    expect(paths).toEqual(["POST /jobs", "GET /jobs/j1", "GET /jobs/j1", "GET /jobs/j1/transcript", "DELETE /jobs/j1"]);
+    const read = server.requests.find((q) => q.url === "/jobs/j1/transcript");
+    expect(read?.headers.accept).toBe(TRANSCRIPT_ACCEPT);
+    for (const q of server.requests) expect(q.headers.authorization).toBe(`Bearer ${KEY}`);
+  });
+
+  it("passes the model as the transcriber and names it in the engine", async () => {
+    server = await revServer();
+    const r = await transcribeRevAI(await audioInput(1), { apiKey: KEY, baseUrl: server.url, model: "machine" }, { pollIntervalMs: 5 });
+    expect(JSON.parse(String((await formData(server.requests[0])).get("options")))).toEqual({ skip_diarization: true, transcriber: "machine" });
+    expect(r.engine).toBe("revai:machine");
+  });
+
+  it("keeps the transcript when deleting the job afterwards fails", async () => {
+    server = await revServer({ deleteStatus: 500 });
+    const r = await transcribeRevAI(await audioInput(6), { apiKey: KEY, baseUrl: server.url }, { pollIntervalMs: 5 });
+    expect(r.segments).toHaveLength(2);
+    expect(server.requests.at(-1)?.method).toBe("DELETE");
+  });
+
+  it("names a failed job's failure code, never its detail, and still deletes the job", async () => {
+    server = await revServer({ job: { id: "j1", status: "failed", failure: "duration_too_short", failure_detail: SECRET_TEXT } });
+    const err = await transcribeRevAI(await audioInput(1), { apiKey: KEY, baseUrl: server.url }, { pollIntervalMs: 5 }).catch((e: Error) => e);
+    expect(err).toBeInstanceOf(ProviderError);
+    expect((err as Error).message).toBe("revai transcription failed: the provider could not transcribe this audio (duration_too_short)");
+    expect((err as Error).message).not.toContain(SECRET_TEXT);
+    expect(server.requests.at(-1)?.method).toBe("DELETE");
+  });
+
+  it("leaves out a failure code it does not know", async () => {
+    server = await revServer({ job: { id: "j1", status: "failed", failure: SECRET_TEXT } });
+    const err = await transcribeRevAI(await audioInput(1), { apiKey: KEY, baseUrl: server.url }, { pollIntervalMs: 5 }).catch((e: Error) => e);
+    expect((err as Error).message).toBe("revai transcription failed: the provider could not transcribe this audio");
+  });
+
+  it("reports HTTP errors safely", async () => {
+    server = await fakeServer((_req, res) => json(res, { title: SECRET_TEXT, detail: KEY }, 401));
+    await expectSafeError(transcribeRevAI(await audioInput(1), { apiKey: KEY, baseUrl: server.url }), "revai", 401);
+  });
+
+  it("rejects a job answer that is not a Rev.ai job", async () => {
+    server = await fakeServer((_req, res) => json(res, { nope: true }));
+    const err = await transcribeRevAI(await audioInput(1), { apiKey: KEY, baseUrl: server.url }, { pollIntervalMs: 5 }).catch((e: Error) => e);
+    expect(err).toBeInstanceOf(ProviderError);
+    expect((err as Error).message).toMatch(/^revai transcription failed \(HTTP 200\): unexpected answer shape/);
+  });
+
+  it("stops when cancelled during the upload", async () => {
+    server = await fakeServer(() => new Promise(() => undefined));
+    const ac = new AbortController();
+    const p = transcribeRevAI({ ...(await audioInput(1)), signal: ac.signal }, { apiKey: KEY, baseUrl: server.url }, { pollIntervalMs: 5 });
+    setTimeout(() => ac.abort(), 50);
+    await expect(p).rejects.toMatchObject({ name: "AbortError" });
+  });
+
+  it("stops when cancelled while polling, and never reads a transcript", async () => {
+    server = await revServer({ pollsUntilDone: Number.POSITIVE_INFINITY });
+    const ac = new AbortController();
+    const p = transcribeRevAI({ ...(await audioInput(1)), signal: ac.signal }, { apiKey: KEY, baseUrl: server.url }, { pollIntervalMs: 5 });
+    setTimeout(() => ac.abort(), 60);
+    await expect(p).rejects.toMatchObject({ name: "AbortError" });
+    expect(server.requests.filter((q) => q.url === "/jobs/j1").length).toBeGreaterThan(1);
+    expect(server.requests.some((q) => q.url === "/jobs/j1/transcript")).toBe(false);
+  });
+
+  it("gives up after its time limit without the key", async () => {
+    server = await revServer({ pollsUntilDone: Number.POSITIVE_INFINITY });
+    const err = await transcribeRevAI(await audioInput(1), { apiKey: KEY, baseUrl: server.url }, { pollIntervalMs: 5, timeoutMs: 40 }).catch(
+      (e: Error) => e,
+    );
+    expect(err).toBeInstanceOf(ProviderError);
+    expect((err as Error).message).toBe("revai transcription failed: timed out waiting for the transcript");
+  });
+
+  it("is reached through transcribe() with the revai kind", async () => {
+    server = await revServer({ pollsUntilDone: 0 });
+    const dir = tempDir();
+    const media = join(dir, "tone.m4a");
+    execFileSync("ffmpeg", ["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "sine=duration=6", "-c:a", "aac", media]);
+    const r = await transcribe(media, { kind: "revai", apiKey: KEY, baseUrl: server.url });
+    expect(r.engine).toBe("revai");
+    expect(r.segments.map((s) => s.text)).toEqual(["One two.", "Three"]);
+    expect(server.requests.map((q) => `${q.method} ${q.url}`)).toEqual(["POST /jobs", "GET /jobs/j1/transcript", "DELETE /jobs/j1"]);
   });
 });
 
