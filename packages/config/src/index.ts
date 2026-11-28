@@ -31,6 +31,7 @@ import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync }
 import { dirname } from "node:path";
 import { PROVIDER_BASE_URLS, type ModelProvider } from "@clipy/moments";
 import { ConfigError } from "./errors.js";
+import { jsonErrorOffset } from "./jsonPosition.js";
 import { configPath, envValue } from "./paths.js";
 import { presetProvider, TRANSCRIPTION_PRESETS } from "./presets.js";
 import {
@@ -108,9 +109,11 @@ function readStored(path: string): StoredFile {
   try {
     raw = JSON.parse(text);
   } catch (error) {
-    // V8's message can quote part of the file, which may hold a key. Keep only the position.
+    // V8's message can quote part of the file, which may hold a key. Keep only the position,
+    // and find it ourselves when the message has none (an unexpected token).
     const position = /position (\d+)/.exec(String((error as Error).message))?.[1];
-    const where = position ? ` at ${lineAndColumn(text, Number(position))}` : "";
+    const offset = position !== undefined ? Number(position) : jsonErrorOffset(text);
+    const where = offset !== undefined ? ` at ${lineAndColumn(text, offset)}` : "";
     throw new ConfigError(`The config file ${path} is not valid JSON${where}.`);
   }
   const parsed = storedConfigSchema.safeParse(raw);

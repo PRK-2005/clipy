@@ -297,6 +297,37 @@ describe("a malformed file", () => {
     expect(errorOf(() => loadConfig(env)).message).toMatch(/"transcription.kind": must be one of none, local/);
   });
 
+  it("names the line and column of an unquoted value, without quoting the file", () => {
+    // V8 says only: Unexpected token 's', ..."apiKey": sk-or-123 "... is not valid JSON (no position).
+    writeConfig('{\n  "model": { "preset": "openrouter", "apiKey": sk-or-123 }\n}');
+    const error = errorOf(() => loadConfig(env));
+    expect(error.message).toBe(`The config file ${file} is not valid JSON at line 2, column 48.`);
+    expect(error.message).not.toContain("sk-or-123");
+    expect(error.stack ?? "").not.toContain("sk-or-123");
+  });
+
+  it("names the line and column of a single-quoted string", () => {
+    writeConfig("{\n  \"transcription\": { \"kind\": 'deepgram' }\n}");
+    expect(errorOf(() => loadConfig(env)).message).toBe(`The config file ${file} is not valid JSON at line 2, column 30.`);
+  });
+
+  it("names a position for every kind of syntax error", () => {
+    const cases: Array<[string, string]> = [
+      ['{"a": tru}', "line 1, column 10"], // V8 points at the "}" that breaks the literal
+      ['{"a": nul', "line 1, column 10"], // ends early: just past the end
+      ['{"a": "x\\q"}', "line 1, column 10"], // a bad escape
+      ['{"a": "\\u12G4"}', "line 1, column 12"],
+      ['{"a": -}', "line 1, column 8"],
+      ['{"a": 1.}', "line 1, column 9"],
+      ["\r\n{\r\n  \"a\": yes\r\n}", "line 3, column 8"], // CRLF line ends
+    ];
+    for (const [text, where] of cases) {
+      rmSync(file, { force: true }); // writeConfig's saveConfig would refuse the previous broken file
+      writeConfig(text);
+      expect(errorOf(() => loadConfig(env)).message, text).toBe(`The config file ${file} is not valid JSON at ${where}.`);
+    }
+  });
+
   it("says the file must hold an object", () => {
     writeConfig("[1, 2]");
     expect(errorOf(() => loadConfig(env)).message).toMatch(/must contain a JSON object/);
