@@ -7,7 +7,7 @@ import { transcribe } from "../src/index.js";
 import { transcribeAssemblyAI } from "../src/providers/assemblyai.js";
 import { transcribeDeepgram } from "../src/providers/deepgram.js";
 import { transcribeElevenLabs } from "../src/providers/elevenlabs.js";
-import { transcribeGemini } from "../src/providers/gemini.js";
+import { GeminiTranscript, transcribeGemini } from "../src/providers/gemini.js";
 import { ProviderError, requestJson } from "../src/providers/http.js";
 import { transcribeOpenAICompatible } from "../src/providers/openai.js";
 import { audioInput, fakeServer, formData, json, tempDir, wavSeconds, type FakeServer } from "./helpers.js";
@@ -284,6 +284,43 @@ describe("elevenlabs", () => {
   it("reports HTTP errors safely", async () => {
     server = await fakeServer((_req, res) => json(res, { detail: SECRET_TEXT }, 422));
     await expectSafeError(transcribeElevenLabs(await audioInput(1), { apiKey: KEY, baseUrl: server.url }), "elevenlabs", 422);
+  });
+});
+
+describe("gemini timestamps", () => {
+  /** A segment's start as GeminiTranscript reads it, or null when the answer is rejected. */
+  function startOf(start: unknown): number | null {
+    const parsed = GeminiTranscript.safeParse({ segments: [{ start, end: 99999, text: "x" }] });
+    return parsed.success ? parsed.data.segments[0].start : null;
+  }
+
+  it.each([
+    ["a number", 12.5, 12.5],
+    ["zero", 0, 0],
+    ["whole seconds as a string", "12", 12],
+    ["seconds with an s suffix", "12.5s", 12.5],
+    ["minutes and seconds", "1:02.5", 62.5],
+    ["hours, minutes and seconds", "01:00:00", 3600],
+    ["three parts with no padding", "1:2:3", 3723],
+    ["spaces around the value", " 3 ", 3],
+    ["spaces around a value with an s suffix", " 12.5s ", 12.5],
+  ])("reads %s", (_name, input, seconds) => {
+    expect(startOf(input)).toBe(seconds);
+  });
+
+  it.each([
+    ["text that is not a time", "abc"],
+    ["four parts", "1:2:3:4"],
+    ["a negative number", -1],
+    ["a negative string", "-5"],
+    ["a part that is not a number", "1:xx"],
+  ])("rejects %s", (_name, input) => {
+    expect(startOf(input)).toBeNull();
+  });
+
+  it("reads the end the same way as the start", () => {
+    const parsed = GeminiTranscript.parse({ segments: [{ start: "0:01", end: "0:02.25s", text: "x" }] });
+    expect(parsed.segments[0]).toEqual({ start: 1, end: 2.25, text: "x" });
   });
 });
 
