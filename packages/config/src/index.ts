@@ -111,7 +111,10 @@ function readStored(path: string): StoredFile {
   } catch (error) {
     // V8's message can quote part of the file, which may hold a key. Keep only the position,
     // and find it ourselves when the message has none (an unexpected token).
-    const position = /position (\d+)/.exec(String((error as Error).message))?.[1];
+    // "in JSON at position N" is V8's own wording. File text V8 quotes for an unexpected token may say
+    // "position 5", but the quote is about 10 characters either side of the token, too short to hold
+    // the whole phrase.
+    const position = /in JSON at position (\d+)/.exec(String((error as Error).message))?.[1];
     const offset = position !== undefined ? Number(position) : jsonErrorOffset(text);
     const where = offset !== undefined ? ` at ${lineAndColumn(text, offset)}` : "";
     throw new ConfigError(`The config file ${path} is not valid JSON${where}.`);

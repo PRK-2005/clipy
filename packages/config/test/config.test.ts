@@ -311,6 +311,12 @@ describe("a malformed file", () => {
     expect(errorOf(() => loadConfig(env)).message).toBe(`The config file ${file} is not valid JSON at line 2, column 30.`);
   });
 
+  it("takes the position from V8's own words, not from file text V8 quotes", () => {
+    // V8 quotes the file around an unexpected token, so "position 5" here is file text, not a position.
+    writeConfig('{"position 5": x}');
+    expect(errorOf(() => loadConfig(env)).message).toBe(`The config file ${file} is not valid JSON at line 1, column 16.`);
+  });
+
   it("names a position for every kind of syntax error", () => {
     const cases: Array<[string, string]> = [
       ['{"a": tru}', "line 1, column 10"], // V8 points at the "}" that breaks the literal
