@@ -4,7 +4,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AddressInfo } from "node:net";
-import { readWavInfo, wavFromPcm } from "../src/audio.js";
+import { ffmpegPath, readWavInfo, wavFromPcm } from "../src/audio.js";
 import type { SilenceSpan } from "../src/chunking.js";
 import type { AudioInput } from "../src/providers/common.js";
 
@@ -82,11 +82,30 @@ export function wavSeconds(buf: Buffer): number {
   return buf.readUInt32LE(40) / 32000;
 }
 
-export function hasCommand(cmd: string): boolean {
+/** Whether `cmd` runs and exits 0 with `args`. */
+export function hasCommand(cmd: string, args = ["--version"]): boolean {
   try {
-    execFileSync(cmd, ["--version"], { stdio: "ignore" });
+    execFileSync(cmd, args, { stdio: "ignore" });
     return true;
   } catch {
     return false;
   }
+}
+
+/**
+ * The ffmpeg the code under test uses (CLIPY_FFMPEG, else the one on PATH),
+ * read once at load, before any test points CLIPY_FFMPEG somewhere else.
+ */
+export const FFMPEG = ffmpegPath();
+
+/**
+ * Whether that ffmpeg is installed. Tests that build fixtures with it are
+ * skipped without it. Probed with `-version`: ffmpeg rejects `--version` and
+ * exits with an error even when it is installed.
+ */
+export const hasFfmpeg = hasCommand(FFMPEG, ["-version"]);
+
+/** Run that ffmpeg quietly, overwriting the output: for building fixtures. */
+export function ff(args: string[]): void {
+  execFileSync(FFMPEG, ["-hide_banner", "-loglevel", "error", "-y", ...args]);
 }

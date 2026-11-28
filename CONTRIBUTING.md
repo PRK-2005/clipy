@@ -78,7 +78,10 @@ pnpm test
 The capture package's real-recording tests run only on Linux with Xvfb and an
 ffmpeg that has x11grab and libx264 (`sudo apt-get install ffmpeg xvfb xauth
 libxtst6`); elsewhere they are skipped and the rest of the suite still runs.
-The other packages run anywhere.
+The transcribe package's audio tests build their fixtures with ffmpeg (any
+recent build; it needs lavfi, libx264 and AAC, which the usual packages
+have). They use `CLIPY_FFMPEG` when it is set, else the ffmpeg on your PATH,
+and are skipped when neither runs. The other packages run anywhere.
 
 `packages/moments/src/generated/` is generated from the code the hosted
 Clipy uses, so both pick moments the same way. Propose changes to it in a
