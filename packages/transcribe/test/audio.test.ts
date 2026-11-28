@@ -122,7 +122,51 @@ describe("ffmpegFailureCause", () => {
     expect(ffmpegFailureCause(tail("Protocol not found"))).toBeUndefined();
     expect(ffmpegFailureCause("")).toBeUndefined();
   });
+
+  it("reads only the lines about the input, never the output's", () => {
+    const out = "[out#0/wav @ 0x2] Error opening output file:/x/nodir/out.wav.\nError opening output files: No such file or directory\n";
+    expect(ffmpegFailureCause(out, "file:/x/in.mp4")).toBeUndefined();
+    expect(ffmpegFailureCause("[out#0/wav @ 0x2] Error opening output: Permission denied\n", "file:/x/in.mp4")).toBeUndefined();
+    // Older ffmpeg names the input and the reason on one line, with no "Error opening input".
+    expect(ffmpegFailureCause("file:/x/in.mp4: No such file or directory\n", "file:/x/in.mp4")).toBe("does not exist");
+    // An input in a folder named "output" is still the input.
+    expect(ffmpegFailureCause("Error opening input file file:/output/in.mp4.\nError opening input files: Is a directory\n", "file:/output/in.mp4")).toBe("is a folder");
+    // ...but a line about another path that merely starts with the input's name is not about the input.
+    expect(ffmpegFailureCause("file:/x/in.mp4.wav: Permission denied\n", "file:/x/in.mp4")).toBeUndefined();
+  });
 });
+
+describe("an input that exists but names a missing file", () => {
+  it("is not called missing", async () => {
+    // ffmpeg reads this playlist, then says "Error opening input files: No such file or directory" about nope.wav.
+    const list = join(dir, "list.ffconcat");
+    writeFileSync(list, "ffconcat version 1.0\nfile 'nope.wav'\n");
+    const err = await extractAudio(list, join(dir, "list.wav")).then(
+      () => null,
+      (e: unknown) => e as Error,
+    );
+    expect(err?.message).toMatch(/^ffmpeg could not read the audio in .*list\.ffconcat \(exit -?\d+\)$/);
+  });
+});
+
+describe("an output ffmpeg cannot write", () => {
+  // The input is fine, so the message must not blame it.
+  it("is not reported as a problem with the input", async () => {
+    for (const out of [join(dir, "no-such-folder", "sub", "out.wav"), folderForOutput()]) {
+      const err = await extractAudio(video, out).then(
+        () => null,
+        (e: unknown) => e as Error,
+      );
+      expect(err?.message, out).toMatch(/^ffmpeg could not read the audio in .*clip\.mp4 \(exit -?\d+\)$/);
+    }
+  });
+});
+
+function folderForOutput(): string {
+  const f = join(dir, "existing-folder");
+  mkdirSync(f, { recursive: true });
+  return f;
+}
 
 describe("transcribe with transcription off", () => {
   it("returns no segments and one gap over the file, and cleans up its temp folder", async () => {

@@ -86,12 +86,20 @@ export class NoAudioTrackError extends Error {
  * Why ffmpeg could not open its input, as a short phrase, from the reason it
  * prints. Undefined for any other failure. Never returns ffmpeg's own text,
  * which quotes the path and can carry anything.
+ *
+ * Only lines about the input count, so a failure to write the output is not
+ * blamed on the input: ffmpeg 6.1+ says "Error opening input ...", older
+ * ffmpeg starts the line with the input itself (`input`, as passed to -i).
  */
-export function ffmpegFailureCause(stderr: string): string | undefined {
-  if (/No such file or directory/i.test(stderr)) return "does not exist";
-  if (/Is a directory/i.test(stderr)) return "is a folder";
-  if (/Permission denied/i.test(stderr)) return "cannot be opened: permission denied";
-  if (/Invalid data found when processing input/i.test(stderr)) return "is not a video or audio file";
+export function ffmpegFailureCause(stderr: string, input?: string): string | undefined {
+  const about = stderr
+    .split(/\r?\n/)
+    .filter((l) => /Error opening input/i.test(l) || (input !== undefined && l.startsWith(`${input}: `)))
+    .join("\n");
+  if (/No such file or directory/i.test(about)) return "does not exist";
+  if (/Is a directory/i.test(about)) return "is a folder";
+  if (/Permission denied/i.test(about)) return "cannot be opened: permission denied";
+  if (/Invalid data found when processing input/i.test(about)) return "is not a video or audio file";
   return undefined;
 }
 
@@ -99,14 +107,16 @@ export function ffmpegFailureCause(stderr: string): string | undefined {
  * The error for an input ffmpeg could not open: "<path> does not exist" and
  * so on, or `fallback` when the cause is not one of the known ones. The path
  * itself is looked at first, because on Windows ffmpeg reports a folder as
- * "Permission denied".
+ * "Permission denied". A path that is there is never called missing: then
+ * "No such file" was about something else (a file a playlist names, say).
  */
 async function unreadableInputError(inputPath: string, stderr: string, fallback: string): Promise<Error> {
-  const isFolder = await stat(inputPath).then(
-    (s) => s.isDirectory(),
-    () => false,
+  const found = await stat(inputPath).then(
+    (s) => (s.isDirectory() ? "folder" : "exists"),
+    () => "missing",
   );
-  const cause = isFolder ? "is a folder" : ffmpegFailureCause(stderr);
+  let cause = found === "folder" ? "is a folder" : ffmpegFailureCause(stderr, ffmpegInput(inputPath));
+  if (cause === "does not exist" && found === "exists") cause = undefined;
   return new Error(cause ? `${inputPath} ${cause}` : fallback);
 }
 
