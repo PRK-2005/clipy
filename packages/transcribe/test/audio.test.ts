@@ -1,9 +1,9 @@
 import { execFileSync } from "node:child_process";
-import { readdirSync } from "node:fs";
+import { mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
-import { detectSilences, extractAudio, readWavInfo, readWavSlice } from "../src/audio.js";
+import { detectSilences, extractAudio, ffmpegFailureCause, readWavInfo, readWavSlice } from "../src/audio.js";
 import { transcribe } from "../src/index.js";
 import { tempDir } from "./helpers.js";
 
@@ -73,6 +73,54 @@ describe("detectSilences", () => {
     const mid = spans.find((s) => s.startSec > 1.5 && s.endSec < 4.5);
     expect(mid).toBeDefined();
     expect(mid!.endSec - mid!.startSec).toBeGreaterThan(1.5);
+  });
+});
+
+describe("a path ffmpeg cannot read", () => {
+  const missing = join(dir, "missing.mp4");
+  const text = join(dir, "notes.txt");
+  const folder = join(dir, "a-folder");
+  beforeAll(() => {
+    writeFileSync(text, "not a video\n");
+    mkdirSync(folder, { recursive: true });
+  });
+
+  const cases = [
+    { name: "a missing file", path: missing, cause: `${missing} does not exist` },
+    { name: "a text file", path: text, cause: `${text} is not a video or audio file` },
+    // On Windows ffmpeg says "Permission denied" for a folder, so this also checks the path is looked at.
+    { name: "a folder", path: folder, cause: `${folder} is a folder` },
+  ];
+  const configs = [
+    { kind: "none" },
+    // Fails before any request: nothing listens on port 9.
+    { kind: "openai-compatible", baseUrl: "http://127.0.0.1:9", apiKey: "k", model: "m" },
+  ] as const;
+
+  for (const { name, path, cause } of cases) {
+    for (const config of configs) {
+      it(`names the cause for ${name} (${config.kind})`, async () => {
+        const err = await transcribe(path, config).then(
+          () => null,
+          (e: unknown) => e as Error,
+        );
+        expect(err?.message).toBe(cause);
+        // Never ffmpeg's own words.
+        expect(err?.message).not.toMatch(/Error opening|No such file|Invalid data|exit/);
+      });
+    }
+  }
+});
+
+describe("ffmpegFailureCause", () => {
+  it("maps ffmpeg's reasons to short causes and nothing else", () => {
+    const tail = (reason: string) => `[in#0 @ 0x1] Error opening input: ${reason}\nError opening input file file:/x/y.\nError opening input files: ${reason}\n`;
+    expect(ffmpegFailureCause(tail("No such file or directory"))).toBe("does not exist");
+    expect(ffmpegFailureCause(tail("Invalid data found when processing input"))).toBe("is not a video or audio file");
+    expect(ffmpegFailureCause(tail("Is a directory"))).toBe("is a folder");
+    expect(ffmpegFailureCause(tail("Permission denied"))).toBe("cannot be opened: permission denied");
+    expect(ffmpegFailureCause(tail("Protocol not found"))).toBeUndefined();
+    expect(ffmpegFailureCause("")).toBeUndefined();
   });
 });
 

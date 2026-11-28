@@ -82,6 +82,34 @@ export class NoAudioTrackError extends Error {
   }
 }
 
+/**
+ * Why ffmpeg could not open its input, as a short phrase, from the reason it
+ * prints. Undefined for any other failure. Never returns ffmpeg's own text,
+ * which quotes the path and can carry anything.
+ */
+export function ffmpegFailureCause(stderr: string): string | undefined {
+  if (/No such file or directory/i.test(stderr)) return "does not exist";
+  if (/Is a directory/i.test(stderr)) return "is a folder";
+  if (/Permission denied/i.test(stderr)) return "cannot be opened: permission denied";
+  if (/Invalid data found when processing input/i.test(stderr)) return "is not a video or audio file";
+  return undefined;
+}
+
+/**
+ * The error for an input ffmpeg could not open: "<path> does not exist" and
+ * so on, or `fallback` when the cause is not one of the known ones. The path
+ * itself is looked at first, because on Windows ffmpeg reports a folder as
+ * "Permission denied".
+ */
+async function unreadableInputError(inputPath: string, stderr: string, fallback: string): Promise<Error> {
+  const isFolder = await stat(inputPath).then(
+    (s) => s.isDirectory(),
+    () => false,
+  );
+  const cause = isFolder ? "is a folder" : ffmpegFailureCause(stderr);
+  return new Error(cause ? `${inputPath} ${cause}` : fallback);
+}
+
 const DURATION_RE = /Duration:\s*(\d+):(\d{2}):(\d{2}(?:\.\d+)?)/;
 
 /**
@@ -95,8 +123,8 @@ export async function probeMedia(inputPath: string, signal?: AbortSignal): Promi
   const hasAudio = /Stream #\d+:\d+[^\n]*: Audio:/.test(header.stderr);
   const m = DURATION_RE.exec(header.stderr);
   if (m) return { durationSec: Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3]), hasAudio };
-  if (/No such file|Invalid data found|Permission denied|Error opening input/i.test(header.stderr)) {
-    throw new Error(`ffmpeg could not read ${inputPath}`);
+  if (/No such file|Invalid data found|Permission denied|Is a directory|Error opening input/i.test(header.stderr)) {
+    throw await unreadableInputError(inputPath, header.stderr, `ffmpeg could not read ${inputPath}`);
   }
   const decode = await runFfmpeg(
     ["-hide_banner", "-nostdin", "-nostats", "-progress", "pipe:2", "-i", ffmpegInput(inputPath), "-map", "0", "-c", "copy", "-f", "null", "-"],
@@ -134,7 +162,7 @@ export async function extractAudio(inputPath: string, outWavPath: string, signal
   );
   if (code !== 0) {
     if (/does not contain any stream|Output file #0 does not contain|matches no streams/i.test(stderr)) throw new NoAudioTrackError(inputPath);
-    throw new Error(`ffmpeg could not read the audio in ${inputPath} (exit ${code})`);
+    throw await unreadableInputError(inputPath, stderr, `ffmpeg could not read the audio in ${inputPath} (exit ${code})`);
   }
 }
 
