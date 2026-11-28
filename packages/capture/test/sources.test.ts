@@ -106,6 +106,43 @@ describe("Windows parsers", () => {
     expect(parseDshowAudioDevices(DSHOW_LEGACY)).toEqual(["Microphone (USB Audio)"]);
   });
 
+  // ffmpeg prints every media type a device has, joined with ", ", and "unknown" for one it cannot name:
+  // https://github.com/FFmpeg/FFmpeg/blob/n7.1/libavdevice/dshow.c#L578-L591
+  const DSHOW_MULTI = [
+    '[dshow @ 0000020b8f6f5a40] "Integrated Camera" (video)',
+    '[dshow @ 0000020b8f6f5a40]   Alternative name "@device_pnp_\\\\?\\usb#vid_04f2"',
+    '[dshow @ 0000020b8f6f5a40] "Cam Link 4K" (audio, video)',
+    '[dshow @ 0000020b8f6f5a40]   Alternative name "@device_pnp_\\\\?\\usb#vid_0fd9 (audio, video)"',
+    '[dshow @ 0000020b8f6f5a40] "Game Capture HD60 S+" (video, audio)',
+    '[dshow @ 0000020b8f6f5a40]   Alternative name "@device_pnp_\\\\?\\usb#vid_0fd9&pid_006a"',
+    '[dshow @ 0000020b8f6f5a40] "Virtual Thing" (unknown)',
+    '[dshow @ 0000020b8f6f5a40] "Odd Filter" (none)',
+    '[dshow @ 0000020b8f6f5a40] "Microphone (Realtek(R) Audio)" (audio)',
+    '[dshow @ 0000020b8f6f5a40]   Alternative name "@device_cm_{33D9A762}\\wave_{A1B2}"',
+    "dummy: Immediate exit requested",
+    "",
+  ].join("\r\n");
+
+  it("lists every device whose media types include audio, with CRLF line ends", () => {
+    expect(parseDshowAudioDevices(DSHOW_MULTI)).toEqual(["Cam Link 4K", "Game Capture HD60 S+", "Microphone (Realtek(R) Audio)"]);
+  });
+
+  it("does not list a device with only video, unknown or no media types", () => {
+    const listed = parseDshowAudioDevices(DSHOW_MULTI);
+    for (const name of ["Integrated Camera", "Virtual Thing", "Odd Filter"]) expect(listed).not.toContain(name);
+    expect(parseDshowAudioDevices('[dshow @ 01] "Thing" (unknown, video)\r\n')).toEqual([]);
+    expect(parseDshowAudioDevices('[dshow @ 01] "Capture" (unknown, audio)\r\n')).toEqual(["Capture"]);
+  });
+
+  it("lists a device once when it shows up in both device categories", () => {
+    const twice = '[dshow @ 01] "Cam Link 4K" (audio, video)\r\n[dshow @ 01] "Cam Link 4K" (audio)\r\n';
+    expect(parseDshowAudioDevices(twice)).toEqual(["Cam Link 4K"]);
+  });
+
+  it("still reads the older sectioned format with CRLF line ends", () => {
+    expect(parseDshowAudioDevices(DSHOW_LEGACY.replace(/\n/g, "\r\n"))).toEqual(["Microphone (USB Audio)"]);
+  });
+
   it("reads the screens line, as an array or a single object", () => {
     const two = parseScreensLine(
       'noise\r\nS [{"name":"\\\\\\\\.\\\\DISPLAY2","x":-1920,"y":0,"width":1920,"height":1080,"primary":false},{"name":"\\\\\\\\.\\\\DISPLAY1","x":0,"y":0,"width":2560,"height":1440,"primary":true}]\r\n',

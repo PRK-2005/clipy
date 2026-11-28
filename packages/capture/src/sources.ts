@@ -170,21 +170,33 @@ export async function listAvfoundation(run: Runner = realRunner, env: NodeJS.Pro
 // Windows
 // ---------------------------------------------------------------------------
 
-/** `ffmpeg -f dshow -list_devices true -i dummy` (stderr), old and new formats. */
+/**
+ * `ffmpeg -f dshow -list_devices true -i dummy` (stderr), old and new formats.
+ *
+ * The current format tags each device with its media types, all of them for
+ * a device that has several (`"Cam Link 4K" (audio, video)`), `unknown` for
+ * a type ffmpeg cannot name and `none` for none
+ * (https://github.com/FFmpeg/FFmpeg/blob/n7.1/libavdevice/dshow.c#L578-L591).
+ * Every device whose types include audio is a microphone. A device that is
+ * in both the video and the audio category is listed once.
+ */
 export function parseDshowAudioDevices(text: string): string[] {
   const out: string[] = [];
+  const add = (name: string) => {
+    if (!out.includes(name)) out.push(name);
+  };
   let legacyAudio = false;
   for (const line of text.split("\n")) {
     if (/DirectShow audio devices/i.test(line)) legacyAudio = true;
     else if (/DirectShow video devices/i.test(line)) legacyAudio = false;
     if (/Alternative name/i.test(line)) continue;
-    const tagged = /\]\s+"(.+)"\s+\((audio|video|none)\)\s*$/.exec(line);
+    const tagged = /\]\s+"(.+)"\s+\(([a-z]+(?:, [a-z]+)*)\)\s*$/.exec(line);
     if (tagged) {
-      if (tagged[2] === "audio") out.push(tagged[1]);
+      if (tagged[2].split(", ").includes("audio")) add(tagged[1]);
       continue;
     }
     const legacy = /\]\s+"(.+)"\s*$/.exec(line);
-    if (legacy && legacyAudio) out.push(legacy[1]);
+    if (legacy && legacyAudio) add(legacy[1]);
   }
   return out;
 }
