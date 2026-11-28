@@ -205,6 +205,48 @@ describe("grouping", () => {
     expect(fromB).toEqual([{ token: " three", t: 131 }]);
   });
 
+  describe("sentence ends", () => {
+    /** A sentence that ends at 3.2 s, then the next word straight after it with no pause. */
+    const split = (last: string, joiner?: string) =>
+      groupWordsIntoSegments(
+        [
+          { start: 0, end: 1, text: "one" },
+          { start: 1, end: 3.2, text: last },
+          { start: 3.3, end: 3.6, text: "next" },
+        ],
+        joiner,
+      ).map((s) => s.text);
+
+    it("still breaks after a plain full stop", () => {
+      expect(split("done.")).toEqual(["one done.", "next"]);
+    });
+
+    it("breaks after an ellipsis", () => {
+      expect(split("wait…")).toEqual(["one wait…", "next"]);
+    });
+
+    it("breaks after a full stop inside curly quotes", () => {
+      expect(split("done.”")).toEqual(["one done.”", "next"]);
+      expect(split("done.’")).toEqual(["one done.’", "next"]);
+    });
+
+    it("breaks after a full stop inside CJK closing brackets", () => {
+      for (const last of ["「終わり。」", "『終わり。』", "（終わり！）"]) {
+        expect(split(last, "")).toEqual([`one${last}`, "next"]);
+      }
+    });
+
+    it("breaks after a closing brace, and after several closers", () => {
+      expect(split("done.}")).toEqual(["one done.}", "next"]);
+      expect(split("done.”)")).toEqual(["one done.”)", "next"]);
+    });
+
+    it("does not break after a closer with no sentence end before it", () => {
+      expect(split("done”")).toEqual(["one done” next"]);
+      expect(split("「終わり」", "")).toEqual(["one「終わり」next"]);
+    });
+  });
+
   it("groups words at sentence ends and pauses", () => {
     const words = [
       { start: 0, end: 0.5, text: "This" },
