@@ -16,6 +16,9 @@ moment selection.
 It is a port of the rules-only and model paths of `planMoments` in
 `@clipy/moments` (`packages/moments`), held to its output by golden files.
 
+For what each rule does and its thresholds, in plain words for people
+recording, see [How Clipy Local picks moments](../../../../docs/moments.md).
+
 ## API
 
 ```rust
