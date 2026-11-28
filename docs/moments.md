@@ -17,10 +17,10 @@ Two things to know first:
   below still decide where each one is framed.
 
 The desktop app runs these rules in Rust
-([`clipy-local-moments`](../desktop/src-tauri/crates/clipy-local-moments/README.md)),
-and the CLI (`clipy record --local`) runs them in TypeScript
-([`packages/moments`](../packages/moments)). Golden tests hold the two to the
-same output, and every number below is the same in both.
+([`clipy-local-moments`](../desktop/src-tauri/crates/clipy-local-moments/README.md)).
+The TypeScript package [`@clipy/moments`](../packages/moments) implements the
+same rules, and golden tests hold the two to the same output. Every number
+below has the same value in both.
 
 ## The quick version
 
@@ -30,10 +30,10 @@ same output, and every number below is the same in both.
 | Draw with the pen overlay | a `draw` moment | when the drawing is finished |
 | Click something nobody talked about | a `click` moment (at most 8) | at the click |
 | Rest the pointer on something for 2 s or more | a `hover` moment (at most 6) | where the pointer settled |
-| Say "look at this" with a model set up | a `spoken` or `fused` moment | at the gesture, click or rest nearest what you said |
+| Say "look at this" with a model set up | a moment named after what it lands on: `fused` (a click), `flare`, `draw` or `hover`, or `spoken` if nothing is nearby | at that click, highlight, drawing or rest; at the cue itself for `spoken` |
 
 Highlights and drawings are the strongest signal: you made them on purpose,
-so they are kept first and have a budget of their own.
+so they are kept ahead of clicks and rests and have a budget of their own.
 
 ## The rules
 
@@ -45,14 +45,15 @@ highlight when:
 - the hold lasts longer than the **120 ms** grace period (the highlight
   starts counting 120 ms after the key goes down), and
 - you press **no other key** during the hold. Control + C is a shortcut, not
-  a highlight. Other modifiers (Shift, Option, Command) don't cancel it.
+  a highlight. Other modifier keys, such as Shift, Option or Alt, Command and
+  Caps Lock, don't cancel it.
 
 On its own, a highlight must last at least **400 ms** (after the grace) to
 become a moment; anything shorter is treated as a stray tap. The frame is
 taken **120 ms before you let go**, so the screenshot shows the highlight
 while it is still painted, at the pointer position at that instant.
 
-When there are more highlights than the budget allows, the longest ones win.
+Up to **30** highlights become moments on their own, longest first.
 
 ### Pen drawings
 
@@ -66,7 +67,8 @@ frame is taken when the last stroke ends, so the whole drawing is visible.
 A pen session that overlaps a Control highlight is the highlight, not a
 drawing.
 
-Highlights and drawings share one budget of **30** gesture moments per take.
+Drawings get what is left of the same budget of **30** once highlight
+moments, including any a spoken cue landed on, have taken theirs.
 
 ### Click clusters
 
@@ -82,11 +84,13 @@ Each cluster carries the label of the element you clicked, taken from the
 accessibility element recorded within **50 ms** of the click. Whitespace is
 collapsed and the label is cut to **80** characters. A cluster of three
 clicks on *Save* becomes `Clicks 'Save' 3 times`. A click with no label
-becomes `Clicks here`. When the recorded area is known, a click
-outside it is dropped.
+becomes `Clicks here`.
 
 At most **8** clicks become moments on their own. The most-clicked clusters
-win, then the earliest.
+win, then the earliest. When the recorded area is known, a click outside it
+gets no moment, but it is dropped only after the 8 are chosen, so it can
+still use up one of them. When the recorded area isn't known, every click
+counts.
 
 ### Pointer rests
 
@@ -107,9 +111,8 @@ into bursts (gaps of up to 900 ms) and key presses into bursts (gaps of up to
 ### Avoiding duplicates
 
 Moments are added in this order: spoken cues first, then highlights,
-drawings, clicks and rests. A highlight or drawing that already anchors a
-spoken cue isn't added again, and neither is a click fused with a cue.
-Beyond that:
+drawings, clicks and rests. A click, highlight, drawing or rest that a
+spoken cue already landed on isn't added again. Beyond that:
 
 - a highlight is skipped if a spoken cue sits within **2 s** (2000 ms) of
   its start;
@@ -127,27 +130,33 @@ With a model provider set and a non-empty transcript, the model reads what
 you said, plus a compact summary of your clicks, rests, highlights and
 drawings, and returns up to **30** spoken cues: an instant and a one-line
 reason. Each cue is then anchored to what your hands were doing, looking
-from **3 s before** to **5 s after** the cue:
+from **3 s before** to **5 s after** the cue. The first match wins:
 
-1. **A click in that window.** The cue and the click become one `fused`
-   moment, and `, clicked 'Save'` is added to the reason. Each click is used
-   once. Clicks just after a cue are preferred over clicks just before it,
-   since people usually say "click this" and then click.
-2. **Otherwise, a highlight.** The nearest highlight anchors the cue, framed
-   120 ms before its release.
-3. **Otherwise, a drawing.** The nearest drawing anchors the cue, framed when
-   it ends.
+1. **A click in that window** gives a `fused` moment, framed at the click,
+   with `, clicked 'Save'` added to the reason. Each click is used once. Any
+   click up to 5 s after a cue beats any click before it, since people
+   usually say "click this" and then click. Clicks and cues are paired
+   closest first across the whole recording.
+2. **Otherwise, a highlight** gives a `flare` moment, framed 120 ms before
+   the nearest highlight's release.
+3. **Otherwise, a drawing** gives a `draw` moment, framed when the nearest
+   drawing ends.
 4. **Otherwise, a pointer rest** (of any length, 900 ms or more) in the
-   window, framed where the pointer settled. If there is no rest, Clipy uses
-   a pointer sample within **600 ms** of the cue, but only if the pointer was
-   moving at **180 px/s** or slower (measured over 250 ms either side). A
-   pointer in flight isn't pointing at anything.
+   window gives a `hover` moment, framed where the pointer settled. If there
+   is no rest, Clipy uses a pointer sample within **600 ms** of the cue,
+   but only if the pointer was moving at **180 px/s** or slower (measured
+   over 250 ms either side): a pointer in flight isn't pointing at anything.
+   That also gives a `hover` moment, framed at the cue.
 5. **Otherwise**, the cue stays a plain `spoken` moment, framed at the cue,
    with no pointer position.
 
-Spoken cues share their budget of 30 with clicks and rests: a take with many
-cues leaves fewer slots for clicks and rests nobody talked about. Highlights
-and drawings never compete with them.
+So in the AREC, a cue you made while holding Control shows as a Flare
+highlight with the model's reason, not as a spoken reference.
+
+Cues share a budget of 30 with the clicks and rests that become moments on
+their own: standalone clicks and rests only fill what the cues leave, so a
+take with many cues has fewer of them. Cues that land on a highlight or a
+drawing don't use up that budget.
 
 If no model is set, the model fails, or there is no transcript, you still
 get every rule-based moment above. The AREC says why spoken references are
@@ -158,7 +167,9 @@ missing.
 Rule-based reasons quote what you were saying, so the screenshot has context:
 the transcript within **8 s** of the moment, cut to **110** characters with
 `…`, as in `, while saying: "…"`. With no speech nearby the reason ends with
-`(no narration at this moment)`. Reasons are cut to 220 characters.
+`(no narration at this moment)`. Rule-based and `fused` reasons are cut to
+220 characters. A model's reason used as is can be up to 1000. (Characters
+here are UTF-16 code units, so an emoji counts as two.)
 
 ## Extra steps in the desktop app
 
@@ -166,8 +177,10 @@ After the plan, the desktop app does three more things:
 
 - **Gesture guarantee.** It re-reads the full interaction sidecar and adds
   any highlight or drawing that no frame shows yet, still within the budget
-  of 30. These reasons end in `[added on this Mac from the interaction
-  sidecar]` (or `PC`).
+  of 30. These moments have no pointer position, quote speech as
+  ` — while saying: "…"`, and end with `added on this Mac from the
+  interaction sidecar` (or `PC`). In `frames.json` that ending is in square
+  brackets; `recording.arec` drops the brackets.
 - **Narration marks.** Notes an agent added while recording become
   `narration` moments, framed at the mark.
 - **Overview samples.** If moment selection failed or found nothing, it adds
@@ -178,34 +191,33 @@ After the plan, the desktop app does three more things:
 
 Each moment is a section under **Important moments and screenshots**, with
 its frame in `frames/`. This one is the highlight from the `flare-sample`
-golden case: Control was held for about 2.5 s while talking about a build
+golden case: a highlight of about 2.5 s made while talking about a build
 log.
 
 ```markdown
 ### 00:00:20.223
 
-- Moment: 20223 ms; frame requested at 22633 ms; extracted frame: 00:00:22.633 (22633 ms).
+- Moment: 20223 ms; frame requested at 22633 ms; extracted frame: 00:00:22.620 (22620 ms).
 - Evidence: Flare highlight (hold-Control gesture); frame taken at the end of the sweep
 - Pointer at frame (normalized capture space): x=0.2427, y=0.4796
 - Reason (recording evidence): Highlights this spot with Flare for 2.5s, while saying: "at the same step every single time I run it it fails here let me open the build log and look this is the line …"
 
-![Screenshot at 00:00:22.633](frames/000000020223.jpg)
+![Screenshot at 00:00:22.620](frames/000000020223.jpg)
 ```
 
 The heading and **Moment** are when the highlight started. The frame is
-taken 120 ms before it ended. `x` and `y` are the pointer at that frame, from
-0 to 1 across and down the recorded area. The same moments are listed in
-`frames.json` for tools, with `source` set to `flare`, `draw`, `click`,
-`hover`, `fused`, `spoken` or `narration`.
-
-The extracted frame time can differ by a few milliseconds from the requested
-one: it is the nearest frame the decoder could produce.
+requested 120 ms before it ended. The video decoder returns the nearest
+frame it has, here 13 ms earlier (the same values the desktop app's own
+test for this section uses). `x` and `y` are the pointer at the requested
+instant, from 0 to 1 across and down the recorded area. The same moments are
+listed in `frames.json` for tools, with `source` set to `flare`, `draw`,
+`click`, `hover`, `fused`, `spoken` or `narration`.
 
 ## Where the numbers live
 
-Each threshold has the same name and value in the Rust crate and the
-generated TypeScript. If you change one, change both and refresh the golden
-files (see the crate README).
+Each threshold has the same value, and mostly the same name, in the Rust
+crate and the generated TypeScript. If you change one, change both and
+refresh the golden files (see the crate README).
 
 | Rule | Value | Rust | TypeScript |
 |---|---|---|---|
@@ -237,6 +249,7 @@ files (see the crate README).
 | Moments per plan | 96 | `PLAN_MOMENTS_MAX`, `plan.rs` | `LOCAL_V2_MOMENTS_MAX`, `localMomentPlan.ts` |
 
 Rust files are in `desktop/src-tauri/crates/clipy-local-moments/src/`;
-TypeScript files are in `packages/moments/src/generated/`. The TypeScript
-lets the hosted service tune a few of these through `KEY_MOMENTS_*`
-environment variables; Clipy Local always uses the defaults above.
+TypeScript files are in `packages/moments/src/generated/`. The desktop app
+always uses the values above. The TypeScript package reads a few
+`KEY_MOMENTS_*` environment variables, which change some of them in any
+program that uses it with those variables set.
