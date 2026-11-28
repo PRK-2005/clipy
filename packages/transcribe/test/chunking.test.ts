@@ -47,6 +47,37 @@ describe("parseSilencedetectOutput", () => {
     ]);
     expect(parseSilencedetectOutput(out)).toHaveLength(2);
   });
+
+  // ffmpeg prints these times with %g, so a tiny value comes out in exponent notation.
+  describe("times in exponent notation", () => {
+    it("reads a start like 1.5e-05 as near 0, not 1.5", () => {
+      const [span] = parseSilencedetectOutput("silence_start: 1.5e-05\nsilence_end: 2.5 | silence_duration: 2.49998");
+      expect(span.startSec).toBeCloseTo(0.000015, 9);
+      expect(span.endSec).toBe(2.5);
+    });
+
+    it("clamps a negative start in exponent notation to 0", () => {
+      expect(parseSilencedetectOutput("silence_start: -6.25e-05\nsilence_end: 9e-05 | silence_duration: 0.0001525")).toEqual([
+        { startSec: 0, endSec: 0.00009 },
+      ]);
+      // Left open to the end of the file there is no end line to fall back on, so the start line itself must be read.
+      expect(parseSilencedetectOutput("silence_start: -6.25e-05", 5)).toEqual([{ startSec: 0, endSec: 5 }]);
+    });
+
+    it("reads an end and a duration in exponent notation", () => {
+      // No start line, so the start comes from end minus duration.
+      const [span] = parseSilencedetectOutput("silence_end: 3e-05 | silence_duration: 2e-05");
+      expect(span.startSec).toBeCloseTo(0.00001, 9);
+      expect(span.endSec).toBeCloseTo(0.00003, 9);
+    });
+
+    it("reads a positive exponent and a capital E", () => {
+      // %g switches to exponent form past six digits, so 1234567 s prints as 1.23457e+06.
+      expect(parseSilencedetectOutput("silence_start: 1.23457e+06\nsilence_end: 1.2346E+06 | silence_duration: 30")).toEqual([
+        { startSec: 1234570, endSec: 1234600 },
+      ]);
+    });
+  });
 });
 
 describe("planChunks", () => {

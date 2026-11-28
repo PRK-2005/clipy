@@ -17,8 +17,13 @@ export interface SilenceSpan {
   endSec: number;
 }
 
-const START_RE = /silence_start:\s*(-?[0-9.]+)/;
-const END_RE = /silence_end:\s*([0-9.]+)\s*\|\s*silence_duration:\s*([0-9.]+)/;
+/**
+ * A time as ffmpeg prints it. silencedetect uses %g, which switches to
+ * exponent notation for small and very large values ("6.25e-05", "1.23457e+06").
+ */
+const NUM = String.raw`(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?`;
+const START_RE = new RegExp(String.raw`silence_start:\s*(-?${NUM})`);
+const END_RE = new RegExp(String.raw`silence_end:\s*(${NUM})\s*\|\s*silence_duration:\s*(${NUM})`);
 
 /**
  * Parse ffmpeg `silencedetect` stderr. A silence still open at the end of the
