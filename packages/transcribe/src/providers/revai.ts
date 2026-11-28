@@ -1,7 +1,10 @@
 /**
  * Rev.ai asynchronous speech-to-text: upload the audio as a job, poll until
  * it is transcribed, read the JSON transcript, then delete the job so Rev.ai
- * keeps neither the audio nor the transcript.
+ * keeps neither the audio nor the transcript. A failed job is deleted too. A
+ * job still in progress cannot be deleted (Rev.ai answers 409), so one left
+ * by a cancel, the time limit or a polling error stays under Rev.ai's own
+ * retention.
  *
  * No language is sent. Rev.ai's async jobs have no automatic language
  * detection, so a job uses Rev.ai's own default language. A spoken-language
@@ -36,7 +39,6 @@ const Job = z
     id: z.string().min(1),
     status: z.string(),
     failure: z.string().nullish(),
-    language: z.string().nullish(),
   })
   .passthrough();
 
@@ -56,6 +58,14 @@ export interface RevAILimits {
 /** A job deletion must not hold up a finished transcript for long. */
 const DELETE_TIMING = { idleMs: 30_000, answerWaitMs: 30_000 };
 
+/**
+ * The only `transcriber` this accepts. Rev.ai's other one, "human", is paid
+ * human transcription that takes hours: it would outlast the time limit, and
+ * a job still in progress cannot be deleted, so it would be billed and left
+ * behind.
+ */
+const MACHINE_TRANSCRIBER = "machine";
+
 export async function transcribeRevAI(
   input: AudioInput,
   config: { apiKey: string; model?: string; baseUrl?: string },
@@ -72,13 +82,17 @@ export async function transcribeRevAI(
     if (!parsed.success) throw new ProviderError(provider, 200, "unexpected answer shape");
     return parsed.data;
   };
-  // Best effort: the transcript, or the failure, is already in hand.
+  // Best effort, and not tied to the caller's cancel signal: a cancel that
+  // arrives while the transcript is read must still clear the job.
   const deleteJob = (id: string) =>
-    request(provider, jobUrl(id), { method: "DELETE", headers: auth }, input.signal, DELETE_TIMING).then(
+    request(provider, jobUrl(id), { method: "DELETE", headers: auth }, undefined, DELETE_TIMING).then(
       () => undefined,
       () => undefined,
     );
 
+  if (config.model && config.model !== MACHINE_TRANSCRIBER) {
+    throw new ProviderError(provider, undefined, `the model must be "${MACHINE_TRANSCRIBER}", not "${config.model}"`);
+  }
   // Diarization is skipped: the transcript has no speakers, and it is faster without.
   const options: Record<string, unknown> = { skip_diarization: true };
   if (config.model) options.transcriber = config.model;
@@ -102,36 +116,53 @@ export async function transcribeRevAI(
     input.onProgress?.(Math.min(0.95, 0.2 + (Date.now() - started) / Math.max(60_000, input.info.durationSec * 300)));
   }
 
-  const parsed = Transcript.safeParse(
-    await requestJson(provider, jobUrl(job.id, "/transcript"), { headers: { ...auth, Accept: TRANSCRIPT_ACCEPT } }, input.signal),
-  );
-  await deleteJob(job.id);
+  const id = job.id;
+  let raw: unknown;
+  try {
+    raw = await requestJson(provider, jobUrl(id, "/transcript"), { headers: { ...auth, Accept: TRANSCRIPT_ACCEPT } }, input.signal);
+  } finally {
+    // Whether or not the read worked, the job is finished and can go.
+    await deleteJob(id);
+  }
+  const parsed = Transcript.safeParse(raw);
   if (!parsed.success) throw new ProviderError(provider, 200, "unexpected answer shape");
 
   input.onProgress?.(1);
+  // No language is reported: Rev.ai's `language` is the one the job was run
+  // in (its default here), not one it detected.
   return {
     segments: toTimeline(groupWordsIntoSegments(wordsOf(parsed.data))),
-    language: job.language ?? undefined,
     engine: `revai${config.model ? `:${config.model}` : ""}`,
     gaps: [],
   };
 }
 
+/** Punctuation that belongs to the word after it. */
+const OPENING_PUNCT = /^[¿¡(\[{«“‘]+$/;
+
 /**
- * Timed words, times in seconds. Punctuation comes as separate untimed
- * elements; it is joined onto the word before it so sentence ends still split
- * segments. Spaces and unknown elements (`<inaudible>`) are dropped.
+ * Timed words, times in seconds, in time order. Punctuation comes as
+ * separate untimed elements: closing marks are joined onto the word before
+ * them, so sentence ends still split segments, and opening marks (or any mark
+ * before a monologue's first word) onto the word after. Spaces and unknown
+ * elements (`<inaudible>`) are dropped.
  */
 function wordsOf(transcript: z.infer<typeof Transcript>): TimedWord[] {
   const words: TimedWord[] = [];
   for (const monologue of transcript.monologues) {
+    let previous: TimedWord | null = null;
+    let pending = "";
     for (const el of monologue.elements) {
+      const value = el.value.trim();
       if (el.type === "text" && typeof el.ts === "number" && typeof el.end_ts === "number") {
-        words.push({ start: el.ts, end: el.end_ts, text: el.value });
-      } else if (el.type === "punct" && el.value.trim() && words.length > 0) {
-        words[words.length - 1].text += el.value.trim();
+        previous = { start: el.ts, end: el.end_ts, text: pending + el.value };
+        pending = "";
+        words.push(previous);
+      } else if (el.type === "punct" && value) {
+        if (previous && !OPENING_PUNCT.test(value)) previous.text += value;
+        else pending += value;
       }
     }
   }
-  return words;
+  return words.sort((a, b) => a.start - b.start);
 }

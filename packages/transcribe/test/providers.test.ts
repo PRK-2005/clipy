@@ -273,7 +273,9 @@ describe("revai", () => {
   };
 
   /** A Rev.ai stand-in: job `j1`, transcribed after `pollsUntilDone` polls (0: already when submitted). */
-  function revServer(opts: { pollsUntilDone?: number; job?: Record<string, unknown>; deleteStatus?: number } = {}) {
+  function revServer(
+    opts: { pollsUntilDone?: number; job?: Record<string, unknown>; deleteStatus?: number; transcript?: unknown; transcriptStatus?: number } = {},
+  ) {
     let polls = 0;
     return fakeServer((req, res) => {
       if (req.method === "POST" && req.url === "/jobs") return json(res, { id: "j1", status: opts.pollsUntilDone === 0 ? "transcribed" : "in_progress" });
@@ -282,7 +284,7 @@ describe("revai", () => {
         if (polls < (opts.pollsUntilDone ?? 1)) return json(res, { id: "j1", status: "in_progress" });
         return json(res, opts.job ?? { id: "j1", status: "transcribed" });
       }
-      if (req.method === "GET" && req.url === "/jobs/j1/transcript") return json(res, transcript);
+      if (req.method === "GET" && req.url === "/jobs/j1/transcript") return json(res, opts.transcript ?? transcript, opts.transcriptStatus);
       if (req.method === "DELETE" && req.url === "/jobs/j1") {
         res.statusCode = opts.deleteStatus ?? 204;
         return res.end();
@@ -319,11 +321,89 @@ describe("revai", () => {
     for (const q of server.requests) expect(q.headers.authorization).toBe(`Bearer ${KEY}`);
   });
 
-  it("passes the model as the transcriber and names it in the engine", async () => {
+  it("passes the machine model as the transcriber and names it in the engine", async () => {
     server = await revServer();
     const r = await transcribeRevAI(await audioInput(1), { apiKey: KEY, baseUrl: server.url, model: "machine" }, { pollIntervalMs: 5 });
     expect(JSON.parse(String((await formData(server.requests[0])).get("options")))).toEqual({ skip_diarization: true, transcriber: "machine" });
     expect(r.engine).toBe("revai:machine");
+  });
+
+  it("refuses any model but the machine transcriber before uploading anything", async () => {
+    server = await revServer();
+    for (const model of ["human", "fusion"]) {
+      const err = await transcribeRevAI(await audioInput(1), { apiKey: KEY, baseUrl: server.url, model }, { pollIntervalMs: 5 }).catch(
+        (e: Error) => e,
+      );
+      expect(err).toBeInstanceOf(ProviderError);
+      expect((err as Error).message).toBe(`revai transcription failed: the model must be "machine", not "${model}"`);
+    }
+    expect(server.requests).toEqual([]);
+  });
+
+  it("deletes the job even when reading its transcript fails", async () => {
+    server = await revServer({ transcriptStatus: 503 });
+    await expectSafeError(transcribeRevAI(await audioInput(1), { apiKey: KEY, baseUrl: server.url }, { pollIntervalMs: 5 }), "revai", 503);
+    expect(server.requests.at(-1)?.method).toBe("DELETE");
+  });
+
+  it("deletes the job when the caller cancels while the transcript is being read", async () => {
+    const ac = new AbortController();
+    let deleted = false;
+    server = await fakeServer((req, res) => {
+      if (req.method === "POST") return json(res, { id: "j1", status: "transcribed" });
+      if (req.url === "/jobs/j1/transcript") {
+        ac.abort();
+        return; // never answers
+      }
+      if (req.method === "DELETE") {
+        deleted = true;
+        res.statusCode = 204;
+        return res.end();
+      }
+      json(res, {}, 404);
+    });
+    const p = transcribeRevAI({ ...(await audioInput(1)), signal: ac.signal }, { apiKey: KEY, baseUrl: server.url }, { pollIntervalMs: 5 });
+    await expect(p).rejects.toMatchObject({ name: "AbortError" });
+    expect(deleted).toBe(true);
+  });
+
+  it("reports no language, since Rev.ai is never asked to detect one", async () => {
+    server = await revServer({ job: { id: "j1", status: "transcribed", language: "en" } });
+    const r = await transcribeRevAI(await audioInput(1), { apiKey: KEY, baseUrl: server.url }, { pollIntervalMs: 5 });
+    expect(r.language).toBeUndefined();
+  });
+
+  it("puts opening punctuation before the next word and keeps monologues in time order", async () => {
+    server = await revServer({
+      transcript: {
+        monologues: [
+          {
+            speaker: 1,
+            elements: [
+              { type: "punct", value: "¿" },
+              { type: "text", value: "Qué", ts: 4, end_ts: 4.3 },
+              { type: "punct", value: "?" },
+            ],
+          },
+          {
+            speaker: 0,
+            elements: [
+              { type: "punct", value: "\"" },
+              { type: "text", value: "Hola", ts: 0, end_ts: 0.5 },
+              { type: "punct", value: "," },
+              { type: "punct", value: " " },
+              { type: "text", value: "dijo", ts: 0.6, end_ts: 3.2 },
+              { type: "punct", value: ".\"" },
+            ],
+          },
+        ],
+      },
+    });
+    const r = await transcribeRevAI(await audioInput(6), { apiKey: KEY, baseUrl: server.url }, { pollIntervalMs: 5 });
+    expect(r.segments).toEqual([
+      { startMs: 0, endMs: 3200, text: "\"Hola, dijo.\"" },
+      { startMs: 4000, endMs: 4300, text: "¿Qué?" },
+    ]);
   });
 
   it("keeps the transcript when deleting the job afterwards fails", async () => {
@@ -372,7 +452,7 @@ describe("revai", () => {
     server = await revServer({ pollsUntilDone: Number.POSITIVE_INFINITY });
     const ac = new AbortController();
     const p = transcribeRevAI({ ...(await audioInput(1)), signal: ac.signal }, { apiKey: KEY, baseUrl: server.url }, { pollIntervalMs: 5 });
-    setTimeout(() => ac.abort(), 60);
+    setTimeout(() => ac.abort(), 150);
     await expect(p).rejects.toMatchObject({ name: "AbortError" });
     expect(server.requests.filter((q) => q.url === "/jobs/j1").length).toBeGreaterThan(1);
     expect(server.requests.some((q) => q.url === "/jobs/j1/transcript")).toBe(false);

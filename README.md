@@ -312,7 +312,7 @@ running on your machine with Ollama or LM Studio.
 | Ollama or LM Studio | Nothing: the model runs on your machine. |
 | A model provider (OpenRouter, OpenAI, Gemini, Groq or a custom URL) | The transcript text, the labels of what you clicked, and a bounded sample of pointer and key events go to that provider, under its terms. Video and screenshots do not. With OpenRouter, requests also name the app (`HTTP-Referer: https://clipy.online`, `X-Title: Clipy`), as OpenRouter asks apps to. |
 | On-device transcription | Nothing: the audio stays on your machine. |
-| A transcription key (OpenAI, Groq, Deepgram, AssemblyAI, ElevenLabs, Gemini or Rev.ai) | The audio goes to that provider, under its terms. With Rev.ai, Clipy deletes the job, audio and transcript, from Rev.ai as soon as it has read the transcript. |
+| A transcription key (OpenAI, Groq, Deepgram, AssemblyAI, ElevenLabs, Gemini or Rev.ai) | The audio goes to that provider, under its terms. With Rev.ai, Clipy then deletes the job, audio and transcript, once Rev.ai has finished it, whether it succeeded or failed. A job stopped before Rev.ai finishes (cancelled, timed out or interrupted) cannot be deleted then and stays under Rev.ai's own retention. |
 
 ## Contribute
 
