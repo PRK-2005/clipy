@@ -344,6 +344,96 @@ describe("gemini", () => {
   });
 });
 
+describe("segments outside the audio", () => {
+  /** Every segment lies inside [0, totalMs] and none overlaps the next. */
+  function expectInside(segments: Array<{ startMs: number; endMs: number }>, totalMs: number) {
+    for (const [i, s] of segments.entries()) {
+      expect(s.startMs).toBeGreaterThanOrEqual(0);
+      expect(s.endMs).toBeLessThanOrEqual(totalMs);
+      expect(s.endMs).toBeGreaterThanOrEqual(s.startMs);
+      if (i > 0) expect(s.startMs).toBeGreaterThanOrEqual(segments[i - 1].endMs);
+    }
+  }
+
+  it("openai-compatible: clamps a segment past the end or before 0, and drops one wholly after the end", async () => {
+    // A Whisper-style server that ends its last segment at its 30 s window.
+    server = await fakeServer((_req, res) =>
+      json(res, {
+        text: "hello there neg after",
+        segments: [
+          { start: 0.5, end: 30, text: " hello there" },
+          { start: -0.2, end: 1, text: " neg" },
+          { start: 5, end: 6, text: " after" },
+        ],
+      }),
+    );
+    const r = await transcribeOpenAICompatible(await audioInput(4), { baseUrl: server.url, model: "whisper-1" });
+    // The negative segment no longer pushes the next one later than it would start at 0.
+    expect(r.segments).toEqual([
+      { startMs: 0, endMs: 1000, text: "neg" },
+      { startMs: 1000, endMs: 4000, text: "hello there" },
+    ]);
+    expectInside(r.segments, 4000);
+  });
+
+  it("openai-compatible: clamps to each piece, not only to the recording", async () => {
+    // Two 2 s pieces: a segment that runs past its piece must not reach into the next piece's time.
+    server = await fakeServer((_req, res) => json(res, { text: "x", segments: [{ start: 0.5, end: 9, text: " piece" }] }));
+    const r = await transcribeOpenAICompatible(await audioInput(4, [{ startSec: 1.9, endSec: 2.1 }]), { baseUrl: server.url, model: "m" }, {
+      maxUploadBytes: 44 + 3 * 32000,
+    });
+    expect(server.requests).toHaveLength(2);
+    expect(r.segments).toEqual([
+      { startMs: 500, endMs: 2000, text: "piece" },
+      { startMs: 2500, endMs: 4000, text: "piece" },
+    ]);
+  });
+
+  it("deepgram: clamps an utterance that ends after the recording", async () => {
+    server = await fakeServer((_req, res) =>
+      json(res, {
+        results: {
+          channels: [{ alternatives: [{ transcript: "x" }] }],
+          utterances: [
+            { start: 1, end: 99, transcript: "long" },
+            { start: 4.5, end: 5, transcript: "after" },
+          ],
+        },
+      }),
+    );
+    const r = await transcribeDeepgram(await audioInput(4), { apiKey: KEY, baseUrl: server.url });
+    expect(r.segments).toEqual([{ startMs: 1000, endMs: 4000, text: "long" }]);
+  });
+
+  it("elevenlabs: clamps a word that ends after the recording", async () => {
+    server = await fakeServer((_req, res) => json(res, { words: [{ text: "hi", start: 0.1, end: 50, type: "word" }] }));
+    const r = await transcribeElevenLabs(await audioInput(4), { apiKey: KEY, baseUrl: server.url });
+    expect(r.segments).toEqual([{ startMs: 100, endMs: 4000, text: "hi" }]);
+  });
+
+  it("assemblyai: clamps utterances (in ms) at both ends", async () => {
+    server = await fakeServer((req, res) => {
+      if (req.url === "/v2/upload") return json(res, { upload_url: "https://cdn.example/upload/abc" });
+      if (req.url === "/v2/transcript" && req.method === "POST") return json(res, { id: "t1", status: "queued" });
+      if (req.url === "/v2/transcript/t1")
+        return json(res, {
+          id: "t1",
+          status: "completed",
+          utterances: [
+            { start: -300, end: 500, text: "early" },
+            { start: 3000, end: 9000, text: "late" },
+          ],
+        });
+      json(res, {}, 404);
+    });
+    const r = await transcribeAssemblyAI(await audioInput(4), { apiKey: KEY, baseUrl: server.url }, { pollIntervalMs: 5 });
+    expect(r.segments).toEqual([
+      { startMs: 0, endMs: 500, text: "early" },
+      { startMs: 3000, endMs: 4000, text: "late" },
+    ]);
+  });
+});
+
 describe("network failures", () => {
   it("names the provider when it cannot be reached", async () => {
     const closed = await fakeServer(() => undefined);

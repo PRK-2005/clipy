@@ -6,6 +6,7 @@ import {
   parseSilencedetectOutput,
   planChunks,
   speechSecIn,
+  toTimeline,
   tokensInCore,
   trimToSpeech,
   type ChunkPlan,
@@ -159,6 +160,51 @@ describe("mergePieces", () => {
       { startMs: 127000, endMs: 129500, text: "end of first" },
       { startMs: 131000, endMs: 132000, text: "dup seen by first" },
       { startMs: 137500, endMs: 139500, text: "later" },
+    ]);
+  });
+
+  it("clamps each segment to its piece's audio and drops one left with nothing", () => {
+    const [a, b] = planChunks([{ startSec: 129, endSec: 131 }], 250, LOCAL_CHUNKING["english-fast"]);
+    const merged = mergePieces([
+      {
+        plan: a,
+        segments: [
+          { start: -5, end: -1, text: "wholly before" },
+          { start: -0.2, end: 1, text: "before zero" },
+        ],
+      },
+      {
+        plan: b, // extract [127.5, 250): 122.5 s long
+        segments: [
+          { start: 120, end: 400, text: "past the piece" },
+          { start: 123, end: 124, text: "wholly after" },
+        ],
+      },
+    ]);
+    expect(merged).toEqual([
+      { startMs: 0, endMs: 1000, text: "before zero" },
+      { startMs: 247500, endMs: 250000, text: "past the piece" },
+    ]);
+  });
+
+  it("keeps a zero-length segment inside the audio", () => {
+    const [p] = planChunks([], 10, LOCAL_CHUNKING["english-fast"]);
+    expect(mergePieces([{ plan: p, segments: [{ start: 2, end: 2, text: "blip" }] }])).toEqual([{ startMs: 2000, endMs: 2000, text: "blip" }]);
+  });
+
+  it("toTimeline clamps to the recording length", () => {
+    expect(
+      toTimeline(
+        [
+          { start: -1, end: 2, text: "a" },
+          { start: 3, end: 50, text: "b" },
+          { start: 9, end: 12, text: "gone" },
+        ],
+        8,
+      ),
+    ).toEqual([
+      { startMs: 0, endMs: 2000, text: "a" },
+      { startMs: 3000, endMs: 8000, text: "b" },
     ]);
   });
 

@@ -169,13 +169,24 @@ export interface PieceResult {
  * Put every piece's segments on the recording's timeline, keep each segment
  * only from the piece whose core holds its centre (so overlap is never
  * transcribed twice), then sort and nudge so segments never overlap.
+ *
+ * Engines do not always keep to the audio they were sent (a Whisper-style
+ * server may end its last segment at its 30 s window, or start one at
+ * -0.2 s), so every segment is first clamped to [0, piece length]. One that
+ * had a length and has none left after clamping lay wholly outside the
+ * audio and is dropped.
  */
 export function mergePieces(pieces: PieceResult[]): TranscriptSegment[] {
   const kept: Array<{ start: number; end: number; text: string }> = [];
   for (const { plan, segments } of pieces) {
+    const clamp = (t: number) => Math.min(Math.max(t, 0), plan.extractDurSec);
     for (const s of segments) {
-      const start = s.start + plan.extractStartSec;
-      const end = Math.max(s.end, s.start) + plan.extractStartSec;
+      const relEnd = Math.max(s.end, s.start);
+      const relStart = clamp(s.start);
+      const clampedEnd = clamp(relEnd);
+      if (relEnd > s.start ? clampedEnd <= relStart : s.start < 0 || s.start > plan.extractDurSec) continue;
+      const start = relStart + plan.extractStartSec;
+      const end = clampedEnd + plan.extractStartSec;
       const centre = (start + end) / 2;
       if (centre < plan.keepStartSec || centre >= plan.keepEndSec) continue;
       const text = s.text.trim();
@@ -257,10 +268,13 @@ export function tokensInCore(plan: ChunkPlan, tokens: string[], timestamps: numb
   return out;
 }
 
-/** Segments that are already on the recording's timeline (seconds) as sorted, non-overlapping ms segments. */
-export function toTimeline(segments: RelativeSegment[]): TranscriptSegment[] {
+/**
+ * Segments that are already on the recording's timeline (seconds) as sorted,
+ * non-overlapping ms segments, clamped to [0, totalSec].
+ */
+export function toTimeline(segments: RelativeSegment[], totalSec: number): TranscriptSegment[] {
   return mergePieces([
-    { plan: { index: 0, extractStartSec: 0, extractDurSec: Infinity, keepStartSec: -Infinity, keepEndSec: Infinity, hardCut: false }, segments },
+    { plan: { index: 0, extractStartSec: 0, extractDurSec: totalSec, keepStartSec: -Infinity, keepEndSec: Infinity, hardCut: false }, segments },
   ]);
 }
 
